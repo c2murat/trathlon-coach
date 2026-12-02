@@ -2,20 +2,84 @@
 from collections import Counter
 from datetime import timedelta
 from app.domains.planning.session_compatibility import explicit_doubles, daily_capacity, pair_cost
+from app.domains.planning.calendar_search_diagnostics import (
+    CalendarSearchDiagnostics, SearchCount, SearchScoreTerm, current_observer,
+    current_scope, search_attempt,
+)
 
 
 MAX_SEARCH_NODES = 12000
 LONG_TYPES = {"RUN_LONG", "BIKE_LONG"}
 
 
-def distribute_week(week, context, config, other_sessions=(), status_observer=None):
+def distribute_week(week, context, config, other_sessions=(), status_observer=None, *, diagnostics_observer=None):
     from app.domains.planning.session_planning import SessionPlacementDecision
 
     movable = tuple(s for s in week.sessions if s.flexible and s.discipline != "competition")
     fixed = tuple(s for s in week.sessions if s not in movable)
+    observer = diagnostics_observer if diagnostics_observer is not None else current_observer()
+    observed = observer is not None
+    scope = current_scope() if observed else {}
+    domain_rejections = Counter() if observed else None
+    branch_rejections = Counter() if observed else None
+    domain_probes = branch_attempts = branch_assignments = complete_assignments = limit_cutoffs = 0
+
+    def emit(*, nodes=0, candidates=(), seed_valid=None, best_score=None, changed=False, searched=False):
+        if not observed:
+            return
+        limitations = ["GLOBAL_FEASIBILITY_NOT_CHECKED", "ONLY_SAME_LONG_BOUNDARY_RULE_IN_SEARCH",
+                       "FIXED_DATES_BLOCKED_FIXED_CONTENT_NOT_VALIDATED", "NO_INTRADAY_OR_BRICK_MODEL"]
+        if scope.get("boundary_context", "UNDECLARED") == "UNDECLARED":
+            limitations.append("ADJACENT_CALENDAR_COVERAGE_UNDECLARED")
+        else:
+            limitations.append("OUTSIDE_GENERATED_HORIZON_UNKNOWN")
+        unknown_duration = any(s.discipline != "competition" and s.target_duration_minutes is None for s in week.sessions)
+        input_quality = "KNOWN_FOR_CHECKED_SCOPE"
+        if unknown_duration:
+            input_quality = "INSUFFICIENT"
+            limitations.append("DURATION_UNKNOWN_LEGACY_ZERO_ARITHMETIC_NOT_CERTIFIED")
+        if week.week_end < week.week_start:
+            input_quality = "INVALID"
+            limitations.append("INVALID_WEEK_RANGE_NOT_CERTIFIED")
+        names = (("preferred_free_day_session_uses", "long_day_misses", "strength_adjacencies",
+                  "pre_event_rest_uses", "key_spacing_conflicts", "same_type_adjacencies", "long_adjacencies")
+                 if context.preferences.target_sessions_per_week is not None else
+                 ("strength_adjacencies", "rest_uses", "long_day_misses", "key_spacing_conflicts",
+                  "same_type_adjacencies", "long_adjacencies"))
+        names += (("pairing_cost",) if explicit_doubles(context) else ())
+        names += ("same_type_spacing", "sport_adjacencies", "similar_adjacencies")
+        names += (("double_pairs",) if explicit_doubles(context) else ())
+        names += ("concentration",)
+        witness = best_score is not None
+        observer(CalendarSearchDiagnostics(
+            week_start=week.week_start, attempt=scope.get("attempt", "direct"),
+            intended_training_sessions=scope.get("intended"), input_unplaced_sessions=scope.get("unplaced"),
+            input_training_sessions=sum(s.discipline != "competition" for s in week.sessions),
+            movable_sessions=len(movable), fixed_sessions=len(fixed),
+            boundary_context=scope.get("boundary_context", "UNDECLARED"),
+            supplied_neighbor_sessions=len(other_sessions) if hasattr(other_sessions, "__len__") else None,
+            pair_policy_applied=explicit_doubles(context), domain_probes=domain_probes,
+            domain_sizes=tuple(len(c) for c in candidates),
+            domain_rejections=tuple(SearchCount(reason=k, count=v) for k,v in sorted(domain_rejections.items())),
+            states_visited=nodes, branch_attempts=branch_attempts,
+            branch_rejections=tuple(SearchCount(reason=k, count=v) for k,v in sorted(branch_rejections.items())),
+            branch_assignments=branch_assignments, complete_assignments_evaluated=complete_assignments,
+            node_limit=MAX_SEARCH_NODES, node_threshold_reached=nodes >= MAX_SEARCH_NODES,
+            limit_cutoffs=limit_cutoffs, initial_seed_valid_in_model=seed_valid,
+            input_quality=input_quality,
+            outcome=("WITNESS_IN_CHECKED_MODEL" if witness else "NO_WITNESS_IN_CHECKED_MODEL") if searched else "NOT_EVALUATED",
+            termination=("NODE_LIMIT" if limit_cutoffs else "EXHAUSTED_CHECKED_MODEL") if searched else "NO_MOVABLE_SESSIONS",
+            optimality=("WITHIN_CHECKED_MODEL" if witness and not limit_cutoffs and input_quality == "KNOWN_FOR_CHECKED_SCOPE" else "NOT_PROVEN") if searched else "NOT_EVALUATED",
+            assigned_movable_in_witness=len(movable) if witness else None,
+            score_terms=tuple(SearchScoreTerm(name=k, value=v) for k,v in zip(names, best_score[:-1], strict=True)) if witness else (),
+            tie_break_dates=tuple(best_score[-1]) if witness else (), returned_calendar_changed=changed,
+            limitations=tuple(limitations), notes=tuple(scope.get("notes", ())),
+        ))
+
     if not movable:
         if status_observer is not None:
             status_observer(True)
+        emit()
         return week
     slots = {s.weekday: s for s in context.preferences.availability_slots}
     days = tuple(week.week_start + timedelta(days=i) for i in range((week.week_end - week.week_start).days + 1))
@@ -31,17 +95,28 @@ def distribute_week(week, context, config, other_sessions=(), status_observer=No
                 else context.preferences.preferred_long_bike_day if s.session_type.value == "BIKE_LONG" else None)
 
     def valid(s, day):
+        nonlocal domain_probes
+        if observed:
+            domain_probes += 1
         slot = slots.get(day.weekday())
         if day in fixed_dates or slot is None or slot.max_sessions <= 0:
+            if observed:
+                domain_rejections["EVENT_DATE" if day in events else "FIXED_SESSION_DATE" if day in fixed_dates else "SLOT_UNAVAILABLE"] += 1
             return False
         if (s.target_duration_minutes or 0) > slot.available_minutes:
+            if observed:
+                domain_rejections["INDIVIDUAL_DURATION_EXCEEDS_SLOT"] += 1
             return False
         if s.discipline == "strength" and any(0 < (e - day).days <= 2 for e in events):
+            if observed:
+                domain_rejections["EXISTING_PRE_EVENT_STRENGTH_RULE"] += 1
             return False
         if s.session_type.value in LONG_TYPES and any(
             t.session_type == s.session_type and abs((day - t.date).days) < config.minimum_same_long_spacing_days
             for t in other_sessions
         ):
+            if observed:
+                domain_rejections["EXISTING_NEIGHBOR_LONG_SPACING"] += 1
             return False
         return True
 
@@ -94,7 +169,8 @@ def distribute_week(week, context, config, other_sessions=(), status_observer=No
             if compatible_doubles and any(pair_cost(a,b,context) is None for i,a in enumerate(group) for b in group[:i]):
                 return False
         return all(d in options for d, options in zip(dates, candidates))
-    best_score = score(best) if feasible(original) else None
+    seed_valid = feasible(original)
+    best_score = score(best) if seed_valid else None
     nodes = 0
     counts = Counter()
     minutes = Counter()
@@ -111,10 +187,15 @@ def distribute_week(week, context, config, other_sessions=(), status_observer=No
 
     def search(depth):
         nonlocal nodes, best, best_score
+        nonlocal branch_attempts, branch_assignments, complete_assignments, limit_cutoffs
         if nodes >= MAX_SEARCH_NODES:
+            if observed:
+                limit_cutoffs += 1
             return
         nodes += 1
         if depth == len(order):
+            if observed:
+                complete_assignments += 1
             value = score(assigned)
             if best_score is None or value < best_score:
                 best, best_score = tuple(assigned), value
@@ -122,13 +203,21 @@ def distribute_week(week, context, config, other_sessions=(), status_observer=No
         i = order[depth]
         s = movable[i]
         for day in candidates[i]:
+            if observed:
+                branch_attempts += 1
             slot = slots[day.weekday()]
             capacity = capacities[day]
             duration = s.target_duration_minutes or 0
             if counts[day] >= capacity or minutes[day] + duration > slot.available_minutes:
+                if observed:
+                    branch_rejections["DAILY_SESSION_LIMIT" if counts[day] >= capacity else "DAILY_MINUTES"] += 1
                 continue
             if compatible_doubles and any(pairing[i][j] is None for j in occupants[day]):
+                if observed:
+                    branch_rejections["PAIR_INCOMPATIBLE"] += 1
                 continue
+            if observed:
+                branch_assignments += 1
             assigned[i] = day
             counts[day] += 1
             minutes[day] += duration
@@ -141,6 +230,8 @@ def distribute_week(week, context, config, other_sessions=(), status_observer=No
     search(0)
     if status_observer is not None:
         status_observer(best_score is not None)
+    emit(nodes=nodes, candidates=candidates, seed_valid=seed_valid, best_score=best_score,
+         changed=best != original, searched=True)
     if best == original:
         return week
     updated = tuple(s.model_copy(update={
@@ -214,13 +305,16 @@ def distribute_structural_week(week, context, config, other_sessions, budget, ne
                         SessionPlacementDecision(code="UNPLACED_INTENT_SEED")) for i in sorted(outcome))
         candidate = week.model_copy(update={"sessions": (*week.sessions, *pending)})
         status = []
-        result = distribute_week(candidate, context, config, other_sessions, status.append)
+        with search_attempt("complete_intent", len(needs), len(outcome)):
+            result = distribute_week(candidate, context, config, other_sessions, status.append)
         if status and status[0]:
             if len(result.sessions) != len(candidate.sessions):
                 raise ValueError("DISTRIBUTION_CHANGED_SESSION_COUNT")
             outcome.clear()
             return result
-    result = distribute_week(week, context, config, other_sessions)
+    notes = ("FULL_ATTEMPT_NOT_RUN_WEEKLY_LIMIT",) if outcome and not complete_fits_weekly_limit else ()
+    with search_attempt("retained_week", len(needs), len(outcome), notes):
+        result = distribute_week(week, context, config, other_sessions)
     if len(result.sessions) != len(week.sessions):
         raise ValueError("DISTRIBUTION_CHANGED_SESSION_COUNT")
     return result

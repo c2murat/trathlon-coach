@@ -28,6 +28,7 @@ from app.domains.planning.volume_intent import VolumeShadowBuild, VolumeShadowRe
 from app.domains.planning.strength_intent import build_strength_shadow, StructuredStrengthShadowReport
 from app.domains.planning.strength_timing import build_strength_timing_shadow, StrengthTimingShadowReport
 from app.domains.planning.strength_timing_policy import build_strength_temporal_policy_shadow, StrengthTemporalPolicyReport
+from app.domains.planning.calendar_search_diagnostics import capture_calendar_search, CalendarSearchReport
 
 
 logger = logging.getLogger(__name__)
@@ -82,6 +83,7 @@ class PlanningPreviewApplication:
         self.strength_shadow_report: StructuredStrengthShadowReport | None = None
         self.strength_timing_shadow_report: StrengthTimingShadowReport | None = None
         self.strength_temporal_policy_report: StrengthTemporalPolicyReport | None = None
+        self.calendar_search_report: CalendarSearchReport | None = None
 
     def generate(self, *, request: PlanningRequest, user_id: UUID) -> TrainingPlanPreview:
         self.shadow_report = None
@@ -89,6 +91,7 @@ class PlanningPreviewApplication:
         self.strength_shadow_report = None
         self.strength_timing_shadow_report = None
         self.strength_temporal_policy_report = None
+        self.calendar_search_report = None
         context = PlanningContextAssembler(
             self.session,
             training_load_algorithm_version="0.7b.1",
@@ -114,16 +117,17 @@ class PlanningPreviewApplication:
                 volume.prepare(intent, prescriptions)
                 content.prepare(intent, prescriptions)
 
-            current_plan, current_shadow, current_structure = build_session_plan_with_intent(current_context, current_season, current_budgets, SessionPlanningConfig(version=SESSION_PLANNING_VERSION, algorithm_version=SESSION_PLANNING_VERSION), workout_observer=prepare, coherent_volume=True)
+            with capture_calendar_search(boundary_context="GENERATED_CALENDAR_SNAPSHOT") as calendar_diagnostics:
+                current_plan, current_shadow, current_structure = build_session_plan_with_intent(current_context, current_season, current_budgets, SessionPlanningConfig(version=SESSION_PLANNING_VERSION, algorithm_version=SESSION_PLANNING_VERSION), workout_observer=prepare, coherent_volume=True)
             current_prescriptions = tuple(item for week in current_plan.weeks for item in week.sessions)
             if current_structure is not None:
                 current_drafts = content.finish(current_plan, current_structure)
                 current_structure = content.annotate(current_structure)
             else:
                 current_drafts = tuple(build_structured_workout(current_context, item, workout_config) for item in current_prescriptions)
-            return current_season, current_budgets, current_plan, current_prescriptions, current_drafts, current_shadow, current_structure, volume
+            return current_season, current_budgets, current_plan, current_prescriptions, current_drafts, current_shadow, current_structure, volume, tuple(calendar_diagnostics)
 
-        season, budgets, session_plan, prescriptions, drafts, shadow, structure, volume = planning_outputs(context)
+        season, budgets, session_plan, prescriptions, drafts, shadow, structure, volume, calendar_diagnostics = planning_outputs(context)
         resolutions = resolve_numeric_adaptations(
             proposals=proposals,
             context=context,
@@ -133,7 +137,7 @@ class PlanningPreviewApplication:
         planning_input = normalize_numeric_planning_adaptation(resolutions).planning_input
         if planning_input is not None:
             context = with_planning_adaptation(context, planning_input)
-            season, budgets, session_plan, prescriptions, drafts, shadow, structure, volume = planning_outputs(context)
+            season, budgets, session_plan, prescriptions, drafts, shadow, structure, volume, calendar_diagnostics = planning_outputs(context)
         # Publish only the final pass; numeric adaptation may have rebuilt inputs.
         self.shadow_report = shadow
         logger.debug("weekly_planning_intent_shadow", extra={"weekly_planning_shadow": shadow.model_dump(mode="json")})
@@ -152,6 +156,13 @@ class PlanningPreviewApplication:
             SessionPlanningConfig(version=SESSION_PLANNING_VERSION, algorithm_version=SESSION_PLANNING_VERSION))
         self.strength_timing_shadow_report = build_strength_timing_shadow(context, artifact)
         self.strength_temporal_policy_report = build_strength_temporal_policy_shadow(context, artifact)
+        self.calendar_search_report = CalendarSearchReport(
+            athlete_id=request.athlete_id, context_fingerprint=context.fingerprint,
+            plan_fingerprint=session_plan.fingerprint,
+            final_training_sessions=sum(s.discipline != "competition" for w in session_plan.weeks for s in w.sessions),
+            final_unplaced_sessions=sum(len(w.unplaced) for w in structure.weeks) if structure is not None else None,
+            attempts=calendar_diagnostics,
+        )
         row = TrainingPlanPreview(
             athlete_profile_id=request.athlete_id, created_by_user_id=user_id,
             status="pending", artifact=artifact.model_dump(mode="json", exclude_none=True),
