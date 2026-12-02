@@ -8,6 +8,9 @@ from app.domains.planning.calendar_search_diagnostics import (
 )
 
 
+from app.domains.planning.calendar_search_context import build_calendar_constraint_context, score_term_names
+
+
 MAX_SEARCH_NODES = 12000
 LONG_TYPES = {"RUN_LONG", "BIKE_LONG"}
 
@@ -41,15 +44,7 @@ def distribute_week(week, context, config, other_sessions=(), status_observer=No
         if week.week_end < week.week_start:
             input_quality = "INVALID"
             limitations.append("INVALID_WEEK_RANGE_NOT_CERTIFIED")
-        names = (("preferred_free_day_session_uses", "long_day_misses", "strength_adjacencies",
-                  "pre_event_rest_uses", "key_spacing_conflicts", "same_type_adjacencies", "long_adjacencies")
-                 if context.preferences.target_sessions_per_week is not None else
-                 ("strength_adjacencies", "rest_uses", "long_day_misses", "key_spacing_conflicts",
-                  "same_type_adjacencies", "long_adjacencies"))
-        names += (("pairing_cost",) if explicit_doubles(context) else ())
-        names += ("same_type_spacing", "sport_adjacencies", "similar_adjacencies")
-        names += (("double_pairs",) if explicit_doubles(context) else ())
-        names += ("concentration",)
+        names = score_term_names(context)
         witness = best_score is not None
         observer(CalendarSearchDiagnostics(
             week_start=week.week_start, attempt=scope.get("attempt", "direct"),
@@ -74,6 +69,8 @@ def distribute_week(week, context, config, other_sessions=(), status_observer=No
             score_terms=tuple(SearchScoreTerm(name=k, value=v) for k,v in zip(names, best_score[:-1], strict=True)) if witness else (),
             tie_break_dates=tuple(best_score[-1]) if witness else (), returned_calendar_changed=changed,
             limitations=tuple(limitations), notes=tuple(scope.get("notes", ())),
+            constraint_context=build_calendar_constraint_context(week, context, config,
+                generated_snapshot=scope.get("boundary_context") == "GENERATED_CALENDAR_SNAPSHOT"),
         ))
 
     if not movable:

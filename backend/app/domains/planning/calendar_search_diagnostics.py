@@ -7,6 +7,7 @@ from uuid import UUID
 
 from pydantic import Field, model_validator
 from app.domains.planning.contracts import FrozenModel
+from app.domains.planning.calendar_search_context import CalendarConstraintContext
 
 VERSION = "0.8G.2E.1-calendar-search-diagnostics-6.2"
 Count = Annotated[int, Field(strict=True, ge=0)]
@@ -57,6 +58,7 @@ class CalendarSearchDiagnostics(FrozenModel):
     returned_calendar_changed: bool
     limitations: tuple[str, ...]
     notes: tuple[str, ...] = ()
+    constraint_context: CalendarConstraintContext | None = None
 
     @model_validator(mode="after")
     def counter_units(self):
