@@ -119,3 +119,67 @@ def search_attempt(attempt, intended, unplaced, notes=()):
         yield
     finally:
         _scope.reset(token)
+
+
+class SearchSeedEvidence(FrozenModel):
+    strategy: str
+    complete: bool
+    valid_in_model: bool
+    duplicate_of: Count | None = None
+    dates: tuple[date, ...] = ()
+
+
+class CalendarSearchEvolution(FrozenModel):
+    version: str = "0.8G.2E.1-calendar-search-evolution-6.3b"
+    mode: Literal["SHADOW_NO_CALENDAR_EFFECT"] = "SHADOW_NO_CALENDAR_EFFECT"
+    baseline: CalendarSearchDiagnostics
+    candidate: CalendarSearchDiagnostics | None
+    seeds: tuple[SearchSeedEvidence, ...] = ()
+    unique_valid_seeds: Count = 0
+    seed_option_probes: Count = 0
+    safe_prunes: tuple[SearchCount, ...] = ()
+    heuristic_discards: Literal[0] = 0
+    score_prunes: Literal[0] = 0
+    quality: Literal["BETTER", "EQUAL", "WORSE", "NEW_WITNESS", "NO_CANDIDATE"]
+    note: str = "SAME_CHECKED_MODEL_NO_GLOBAL_FEASIBILITY_CLAIM"
+
+    @model_validator(mode="after")
+    def evidence_units(self):
+        unique = 0
+        for i, seed in enumerate(self.seeds):
+            if seed.valid_in_model and not seed.complete:
+                raise ValueError("VALID_SEED_MUST_BE_COMPLETE")
+            if seed.duplicate_of is not None:
+                if seed.duplicate_of >= i or not seed.valid_in_model:
+                    raise ValueError("INVALID_SEED_DUPLICATE_REFERENCE")
+                previous = self.seeds[seed.duplicate_of]
+                if not previous.valid_in_model or previous.dates != seed.dates:
+                    raise ValueError("NON_EQUIVALENT_SEED_DUPLICATE")
+            elif seed.valid_in_model:
+                unique += 1
+        if unique != self.unique_valid_seeds:
+            raise ValueError("UNIQUE_SEED_COUNT_MISMATCH")
+        if self.candidate is not None:
+            if self.candidate.constraint_context != self.baseline.constraint_context:
+                raise ValueError("EVOLUTION_INPUT_CONTEXT_MISMATCH")
+            if sum(p.count for p in self.safe_prunes) > self.candidate.states_visited:
+                raise ValueError("PRUNE_STATE_COUNT_MISMATCH")
+        return self
+
+
+_evolution_observer = ContextVar("calendar_search_evolution_observer", default=None)
+
+
+def current_evolution_observer():
+    return _evolution_observer.get()
+
+
+@contextmanager
+def capture_calendar_search_evolution():
+    """Explicit internal comparison only; never changes returned calendars."""
+    records = []
+    token = _evolution_observer.set(records.append)
+    try:
+        yield records
+    finally:
+        _evolution_observer.reset(token)

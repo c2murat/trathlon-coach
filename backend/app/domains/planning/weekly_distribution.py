@@ -4,7 +4,8 @@ from datetime import timedelta
 from app.domains.planning.session_compatibility import explicit_doubles, daily_capacity, pair_cost
 from app.domains.planning.calendar_search_diagnostics import (
     CalendarSearchDiagnostics, SearchCount, SearchScoreTerm, current_observer,
-    current_scope, search_attempt,
+    current_scope, search_attempt, current_evolution_observer,
+    CalendarSearchEvolution, SearchSeedEvidence,
 )
 
 
@@ -16,6 +17,37 @@ LONG_TYPES = {"RUN_LONG", "BIKE_LONG"}
 
 
 def distribute_week(week, context, config, other_sessions=(), status_observer=None, *, diagnostics_observer=None):
+    observer = current_evolution_observer()
+    if observer is None:
+        return _distribute_week(week, context, config, other_sessions, status_observer,
+                                diagnostics_observer=diagnostics_observer)
+    baseline = []
+    downstream = diagnostics_observer if diagnostics_observer is not None else current_observer()
+    def record(value):
+        baseline.append(value)
+        if downstream is not None:
+            downstream(value)
+    result = _distribute_week(week, context, config, other_sessions, status_observer,
+                              diagnostics_observer=record)
+    if not isinstance(other_sessions, (tuple, list)) or not baseline[0].movable_sessions:
+        observer(CalendarSearchEvolution(baseline=baseline[0], candidate=None, quality="NO_CANDIDATE",
+            note="NEIGHBOR_ITERABLE_NOT_REPLAYABLE" if baseline[0].movable_sessions else "NO_MOVABLE_SESSIONS"))
+        return result
+    candidate = []; evolution = {"seeds": [], "unique": 0, "probes": 0, "prunes": Counter()}
+    _distribute_week(week, context, config, other_sessions, diagnostics_observer=candidate.append,
+                     _evolution=evolution)
+    a, b = baseline[0], candidate[0]
+    def score_value(d):
+        return tuple(t.value for t in d.score_terms) + (d.tie_break_dates,)
+    quality = ("NO_CANDIDATE" if not b.score_terms else "NEW_WITNESS" if not a.score_terms else
+               "BETTER" if score_value(b) < score_value(a) else "EQUAL" if score_value(b) == score_value(a) else "WORSE")
+    observer(CalendarSearchEvolution(baseline=a, candidate=b, seeds=tuple(evolution["seeds"]),
+        unique_valid_seeds=evolution["unique"], seed_option_probes=evolution["probes"],
+        safe_prunes=tuple(SearchCount(reason=k, count=v) for k,v in sorted(evolution["prunes"].items())), quality=quality))
+    return result
+
+
+def _distribute_week(week, context, config, other_sessions=(), status_observer=None, *, diagnostics_observer=None, _evolution=None):
     from app.domains.planning.session_planning import SessionPlacementDecision
 
     movable = tuple(s for s in week.sessions if s.flexible and s.discipline != "competition")
@@ -182,6 +214,81 @@ def distribute_week(week, context, config, other_sessions=(), status_observer=No
     occupants = {day: [] for day in days}
     capacities = {day: daily_capacity(context,slots[day.weekday()],config) for day in days if day.weekday() in slots}
 
+    if _evolution is not None:
+        # Full date vectors bind to input indices: never merge different intents.
+        seen = {}
+        def retain_seed(strategy, dates):
+            nonlocal best, best_score
+            complete = dates is not None
+            valid_seed = complete and feasible(dates)
+            duplicate = seen.get(dates) if valid_seed else None
+            _evolution["seeds"].append(SearchSeedEvidence(strategy=strategy,
+                complete=complete, valid_in_model=bool(valid_seed), duplicate_of=duplicate,
+                dates=tuple(dates) if complete else ()))
+            if valid_seed and duplicate is None:
+                seen[dates] = len(_evolution["seeds"]) - 1
+                _evolution["unique"] += 1
+                value = score(dates)
+                if best_score is None or value < best_score:
+                    best, best_score = tuple(dates), value
+        retain_seed("original", original)
+        # Three bounded, single-pass constructions. Failure is not infeasibility.
+        for strategy, seed_order in (("restricted_preferred", order),
+                                     ("reverse_restricted", list(reversed(order))),
+                                     ("compatible_double", order)):
+            placed = {}; seed_counts = Counter(); seed_minutes = Counter(); draft = list(original)
+            for i in seed_order:
+                options = candidates[i]
+                if strategy == "compatible_double":
+                    options = sorted(options, key=lambda day: (
+                        day in primary_rest or day.weekday() in context.preferences.preferred_rest_days,
+                        preferred(movable[i]) is not None and preferred(movable[i]) != day.weekday(),
+                        not bool(placed.get(day)), day))
+                chosen = None
+                for day in options:
+                    _evolution["probes"] += 1
+                    if seed_counts[day] >= capacities[day]:
+                        continue
+                    if seed_minutes[day] + (movable[i].target_duration_minutes or 0) > slots[day.weekday()].available_minutes:
+                        continue
+                    if compatible_doubles and any(pairing[i][j] is None for j in placed.get(day, ())):
+                        continue
+                    chosen = day
+                    break
+                if chosen is None:
+                    retain_seed(strategy, None)
+                    break
+                draft[i] = chosen
+                placed.setdefault(chosen, []).append(i)
+                seed_counts[chosen] += 1
+                seed_minutes[chosen] += movable[i].target_duration_minutes or 0
+            else:
+                retain_seed(strategy, tuple(draft))
+
+    def residual_failure(depth):
+        # Necessary conditions only; no score, preference or dominance pruning.
+        pending = order[depth:]
+        options = {}
+        for i in pending:
+            usable = tuple(day for day in candidates[i]
+                if counts[day] < capacities[day]
+                and (movable[i].target_duration_minutes is None or
+                     minutes[day] + movable[i].target_duration_minutes <= slots[day.weekday()].available_minutes)
+                and (not compatible_doubles or all(pairing[i][j] is not None for j in occupants[day])))
+            if not usable:
+                return "EMPTY_RESIDUAL_DOMAIN"
+            options[i] = usable
+        union = {day for values in options.values() for day in values}
+        if sum(max(0, capacities[day] - counts[day]) for day in union) < len(pending):
+            return "INSUFFICIENT_RESIDUAL_SESSION_CAPACITY"
+        # Unknown duration never supplies a temporal impossibility proof.
+        if all(movable[i].target_duration_minutes is not None for i in order):
+            required = sum(movable[i].target_duration_minutes for i in pending)
+            available = sum(max(0, slots[day.weekday()].available_minutes - minutes[day]) for day in union)
+            if required > available:
+                return "INSUFFICIENT_RESIDUAL_MINUTES"
+        return None
+
     def search(depth):
         nonlocal nodes, best, best_score
         nonlocal branch_attempts, branch_assignments, complete_assignments, limit_cutoffs
@@ -197,6 +304,11 @@ def distribute_week(week, context, config, other_sessions=(), status_observer=No
             if best_score is None or value < best_score:
                 best, best_score = tuple(assigned), value
             return
+        if _evolution is not None:
+            failure = residual_failure(depth)
+            if failure is not None:
+                _evolution["prunes"][failure] += 1
+                return
         i = order[depth]
         s = movable[i]
         for day in candidates[i]:

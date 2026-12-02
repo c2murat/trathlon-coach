@@ -1,6 +1,6 @@
 # Bloque 6.2 — Search Diagnostics
 
-Nota de publicaci?n: documento hist?rico de dise?o/implementaci?n, previo a la consolidaci?n Git autorizada. Los estados de HEAD, ?ndice y ausencia de commits descritos aqu? corresponden a aquella entrega. Las evidencias locales mencionadas no se incorporan al repositorio; no contienen enlaces p?blicos a capturas privadas.
+Nota de publicación: documento histórico de diseño/implementación, previo a la consolidación Git autorizada. Los estados de HEAD, índice y ausencia de commits descritos aquí corresponden a aquella entrega. Las evidencias locales mencionadas no se incorporan al repositorio; no contienen enlaces públicos a capturas privadas.
 
 ## 1. Auditoría inicial
 

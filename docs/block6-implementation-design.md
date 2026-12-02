@@ -1,6 +1,6 @@
 # Bloque 6 — Global Weekly Calendar: auditoría y diseño previo
 
-Nota de publicaci?n: documento hist?rico de dise?o/implementaci?n, previo a la consolidaci?n Git autorizada. Los estados de HEAD, ?ndice y ausencia de commits descritos aqu? corresponden a aquella entrega. Las evidencias locales mencionadas no se incorporan al repositorio; no contienen enlaces p?blicos a capturas privadas.
+Nota de publicación: documento histórico de diseño/implementación, previo a la consolidación Git autorizada. Los estados de HEAD, índice y ausencia de commits descritos aquí corresponden a aquella entrega. Las evidencias locales mencionadas no se incorporan al repositorio; no contienen enlaces públicos a capturas privadas.
 
 Auditoría del 25/11/2026 sobre `sprint-0.8a-authentication`, HEAD `7308e4a64fdeb4087330f27f75238ad9a8ebde35`. Esta entrega crea únicamente este documento: no implementa funcionalidades, modifica reglas, acepta planes ni activa duración de fuerza. Los cuatro cambios de interfaz ajenos, auditores/informes históricos y evidencias privadas se preservan.
 
