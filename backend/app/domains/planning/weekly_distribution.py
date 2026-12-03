@@ -16,6 +16,44 @@ MAX_SEARCH_NODES = 12000
 LONG_TYPES = {"RUN_LONG", "BIKE_LONG"}
 
 
+def _score_dates(dates, *, movable, context, config, days, pairing, primary_rest, compatible_doubles, explicit_preferences, preferred, _coordination=None):
+    strength_adj = type_adj = long_adj = sport_adj = similar_adj = spacing = concentration = 0
+    pairing_cost = double_count = 0
+    for i, (s, d) in enumerate(zip(movable, dates)):
+        for j, (t, e) in enumerate(zip(movable[:i], dates[:i])):
+            gap = abs((d - e).days)
+            if compatible_doubles and gap == 0:
+                cost = pairing[i][j]
+                pairing_cost += cost if cost is not None else 100
+                double_count += 1
+            adjacent = gap <= 1
+            same_type = s.session_type == t.session_type
+            strength_adj += adjacent and s.discipline == t.discipline == "strength"
+            type_adj += adjacent and same_type
+            long_adj += adjacent and s.session_type.value in LONG_TYPES and t.session_type.value in LONG_TYPES
+            sport_adj += adjacent and s.discipline == t.discipline
+            similar_adj += adjacent and s.purpose == t.purpose and s.intensity == t.intensity
+            spacing += (len(days) - gap) ** 2 if same_type else 0
+            concentration += (len(days) - gap) ** 2
+    rest = sum(d in primary_rest or d.weekday() in context.preferences.preferred_rest_days for d in dates)
+    explicit_rest = sum(d.weekday() in context.preferences.preferred_rest_days for d in dates)
+    domain_rest = sum(d in primary_rest for d in dates)
+    long_pref = sum(preferred(s) is not None and preferred(s) != d.weekday() for s, d in zip(movable, dates))
+    key_conflicts = sum(
+        abs((d - e).days) < config.minimum_gap_between_key_sessions_days
+        for i, (s, d) in enumerate(zip(movable, dates)) if s.key_session
+        for t, e in zip(movable[:i], dates[:i]) if t.key_session
+    )
+    prefix = ((explicit_rest, long_pref, strength_adj, domain_rest, key_conflicts, type_adj, long_adj)
+              if explicit_preferences else (strength_adj, rest, long_pref, key_conflicts, type_adj, long_adj))
+    # A compatible double can win on rest/long/key spacing. When those
+    # outcomes tie, prefer fewer doubles rather than filling daily capacity.
+    value = (prefix + ((pairing_cost,) if compatible_doubles else ())
+            + (spacing, sport_adj, similar_adj)
+            + ((double_count,) if compatible_doubles else ()) + (concentration, tuple(dates)))
+    return _coordination.additional_score(value, movable, dates, days) if _coordination is not None else value
+
+
 def distribute_week(week, context, config, other_sessions=(), status_observer=None, *, diagnostics_observer=None):
     observer = current_evolution_observer()
     if observer is None:
@@ -175,41 +213,9 @@ def _distribute_week(week, context, config, other_sessions=(), status_observer=N
     candidates = tuple(tuple(d for d in days if valid(s, d)) for s in movable)
 
     def score(dates):
-        strength_adj = type_adj = long_adj = sport_adj = similar_adj = spacing = concentration = 0
-        pairing_cost = double_count = 0
-        for i, (s, d) in enumerate(zip(movable, dates)):
-            for j, (t, e) in enumerate(zip(movable[:i], dates[:i])):
-                gap = abs((d - e).days)
-                if compatible_doubles and gap == 0:
-                    cost = pairing[i][j]
-                    pairing_cost += cost if cost is not None else 100
-                    double_count += 1
-                adjacent = gap <= 1
-                same_type = s.session_type == t.session_type
-                strength_adj += adjacent and s.discipline == t.discipline == "strength"
-                type_adj += adjacent and same_type
-                long_adj += adjacent and s.session_type.value in LONG_TYPES and t.session_type.value in LONG_TYPES
-                sport_adj += adjacent and s.discipline == t.discipline
-                similar_adj += adjacent and s.purpose == t.purpose and s.intensity == t.intensity
-                spacing += (len(days) - gap) ** 2 if same_type else 0
-                concentration += (len(days) - gap) ** 2
-        rest = sum(d in primary_rest or d.weekday() in context.preferences.preferred_rest_days for d in dates)
-        explicit_rest = sum(d.weekday() in context.preferences.preferred_rest_days for d in dates)
-        domain_rest = sum(d in primary_rest for d in dates)
-        long_pref = sum(preferred(s) is not None and preferred(s) != d.weekday() for s, d in zip(movable, dates))
-        key_conflicts = sum(
-            abs((d - e).days) < config.minimum_gap_between_key_sessions_days
-            for i, (s, d) in enumerate(zip(movable, dates)) if s.key_session
-            for t, e in zip(movable[:i], dates[:i]) if t.key_session
-        )
-        prefix = ((explicit_rest, long_pref, strength_adj, domain_rest, key_conflicts, type_adj, long_adj)
-                  if explicit_preferences else (strength_adj, rest, long_pref, key_conflicts, type_adj, long_adj))
-        # A compatible double can win on rest/long/key spacing. When those
-        # outcomes tie, prefer fewer doubles rather than filling daily capacity.
-        value = (prefix + ((pairing_cost,) if compatible_doubles else ())
-                + (spacing, sport_adj, similar_adj)
-                + ((double_count,) if compatible_doubles else ()) + (concentration, tuple(dates)))
-        return _coordination.additional_score(value, movable, dates, days) if _coordination is not None else value
+        return _score_dates(dates, movable=movable, context=context, config=config, days=days,
+            pairing=pairing, primary_rest=primary_rest, compatible_doubles=compatible_doubles,
+            explicit_preferences=explicit_preferences, preferred=preferred, _coordination=_coordination)
 
     original = tuple(s.date for s in movable)
     best = original

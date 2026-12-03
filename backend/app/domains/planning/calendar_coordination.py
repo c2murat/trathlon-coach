@@ -312,14 +312,17 @@ def observe_generated_horizon(weeks, context, config):
     dates=[w.week_start+timedelta(days=i) for w in weeks for i in range((w.week_end-w.week_start).days+1)]
     if len(dates)!=len(set(dates)):
         raise ValueError("OVERLAPPING_GENERATED_WEEK_SCOPES")
-    working=list(weeks);reports=[]
+    working=list(weeks);reports=[];proposals=[]
     initial=tuple(f"{w.week_start}:{code}" for w in weeks for code in checked_conflicts(w,context,config,generated_boundaries(w,weeks,context)))
     # Exactly one forward sweep, at most one bounded kernel invocation per week.
     for i,w in enumerate(working):
         proposed,report=coordinate_week(w,context,config,boundaries=generated_boundaries(w,working,context))
-        reports.append(report)
+        reports.append(report);proposals.append(proposed)
         if report.repair_accepted:working[i]=proposed
     conflicts=tuple(f"{w.week_start}:{code}" for w in working for code in checked_conflicts(w,context,config,generated_boundaries(w,working,context)))
     accepted=not conflicts and all(r.status=="VALID_IN_SCOPED_MODEL" for r in reports)
-    observer(HorizonCoordinationReport(athlete_id=context.request.athlete_id,context_fingerprint=context.fingerprint,weeks=tuple(reports),
-        input_conflicts=initial,final_conflicts=conflicts,candidate_horizon_accepted=accepted,fallback=None if accepted else "RETAIN_INPUT_HORIZON_NO_CERTIFIED_COMPLETE_REPAIR"))
+    horizon=HorizonCoordinationReport(athlete_id=context.request.athlete_id,context_fingerprint=context.fingerprint,weeks=tuple(reports),
+        input_conflicts=initial,final_conflicts=conflicts,candidate_horizon_accepted=accepted,fallback=None if accepted else "RETAIN_INPUT_HORIZON_NO_CERTIFIED_COMPLETE_REPAIR")
+    observer(horizon)
+    from app.domains.planning.calendar_candidate_validation import observe_candidate_horizon
+    observe_candidate_horizon(tuple(weeks),tuple(proposals),tuple(working),context,config,horizon)
