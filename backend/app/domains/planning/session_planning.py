@@ -1179,6 +1179,8 @@ def build_session_plan(context: PlanningContext, season: SeasonStructure, budget
                 }))
         else:
             weeks[index] = distribute_week(week, context, config, other_sessions)
+    from app.domains.planning.calendar_coordination import observe_generated_horizon
+    observe_generated_horizon(tuple(weeks), context, config)
     if owns_structure or (context.preferences.target_sessions_per_week is not None and original_calendar != calendar(weeks)):
         plan_warnings = [warning for week in weeks for warning in week.warnings]
     fingerprint_payload = {

@@ -47,7 +47,7 @@ def distribute_week(week, context, config, other_sessions=(), status_observer=No
     return result
 
 
-def _distribute_week(week, context, config, other_sessions=(), status_observer=None, *, diagnostics_observer=None, _evolution=None):
+def _distribute_week(week, context, config, other_sessions=(), status_observer=None, *, diagnostics_observer=None, _evolution=None, _coordination=None):
     from app.domains.planning.session_planning import SessionPlacementDecision
 
     movable = tuple(s for s in week.sessions if s.flexible and s.discipline != "competition")
@@ -64,6 +64,8 @@ def _distribute_week(week, context, config, other_sessions=(), status_observer=N
             return
         limitations = ["GLOBAL_FEASIBILITY_NOT_CHECKED", "ONLY_SAME_LONG_BOUNDARY_RULE_IN_SEARCH",
                        "FIXED_DATES_BLOCKED_FIXED_CONTENT_NOT_VALIDATED", "NO_INTRADAY_OR_BRICK_MODEL"]
+        if _coordination is not None:
+            limitations = ["GLOBAL_FEASIBILITY_NOT_CHECKED", "SCOPED_FIXED_AND_BOUNDARY_RULES_ONLY", "NO_INTRADAY_OR_BRICK_MODEL"]
         if scope.get("boundary_context", "UNDECLARED") == "UNDECLARED":
             limitations.append("ADJACENT_CALENDAR_COVERAGE_UNDECLARED")
         else:
@@ -102,7 +104,7 @@ def _distribute_week(week, context, config, other_sessions=(), status_observer=N
             tie_break_dates=tuple(best_score[-1]) if witness else (), returned_calendar_changed=changed,
             limitations=tuple(limitations), notes=tuple(scope.get("notes", ())),
             constraint_context=build_calendar_constraint_context(week, context, config,
-                generated_snapshot=scope.get("boundary_context") == "GENERATED_CALENDAR_SNAPSHOT"),
+                generated_snapshot=scope.get("boundary_context") == "GENERATED_CALENDAR_SNAPSHOT") if _coordination is None else None,
         ))
 
     if not movable:
@@ -118,6 +120,23 @@ def _distribute_week(week, context, config, other_sessions=(), status_observer=N
     explicit_preferences = context.preferences.target_sessions_per_week is not None
     pairing = tuple(tuple(pair_cost(a,b,context) for b in movable) for a in movable) if compatible_doubles else ()
     fixed_dates = {s.date for s in fixed} | events
+    if _coordination is not None:
+        fixed_dates = {s.date for s in fixed if s.discipline == "competition"} | events
+    fixed_counts = Counter(s.date for s in fixed) if _coordination is not None else Counter()
+    fixed_minutes = Counter()
+    if _coordination is not None:
+        for s in _coordination.fixed:
+            fixed_minutes[s.date] += s.target_duration_minutes
+
+    def fits_fixed(s, day):
+        if _coordination is None:
+            return True
+        slot = slots[day.weekday()]
+        if fixed_counts[day] >= daily_capacity(context, slot, config):
+            return False
+        if fixed_minutes[day] + s.target_duration_minutes > slot.available_minutes:
+            return False
+        return not compatible_doubles or all(pair_cost(s,t,context) is not None for t in _coordination.fixed if t.date == day)
 
     def preferred(s):
         return (context.preferences.preferred_long_run_day if s.session_type.value == "RUN_LONG"
@@ -142,10 +161,14 @@ def _distribute_week(week, context, config, other_sessions=(), status_observer=N
             return False
         if s.session_type.value in LONG_TYPES and any(
             t.session_type == s.session_type and abs((day - t.date).days) < config.minimum_same_long_spacing_days
-            for t in other_sessions
+            for t in (_coordination.anchors if _coordination is not None else other_sessions)
         ):
             if observed:
                 domain_rejections["EXISTING_NEIGHBOR_LONG_SPACING"] += 1
+            return False
+        if _coordination is not None and not fits_fixed(s, day):
+            if observed:
+                domain_rejections["FIXED_OCCUPANCY_OR_PAIR"] += 1
             return False
         return True
 
@@ -183,15 +206,18 @@ def _distribute_week(week, context, config, other_sessions=(), status_observer=N
                   if explicit_preferences else (strength_adj, rest, long_pref, key_conflicts, type_adj, long_adj))
         # A compatible double can win on rest/long/key spacing. When those
         # outcomes tie, prefer fewer doubles rather than filling daily capacity.
-        return (prefix + ((pairing_cost,) if compatible_doubles else ())
+        value = (prefix + ((pairing_cost,) if compatible_doubles else ())
                 + (spacing, sport_adj, similar_adj)
                 + ((double_count,) if compatible_doubles else ()) + (concentration, tuple(dates)))
+        return _coordination.additional_score(value, movable, dates, days) if _coordination is not None else value
 
     original = tuple(s.date for s in movable)
     best = original
     def feasible(dates):
         for day in set(dates):
             group = [s for s, d in zip(movable, dates) if d == day]
+            if _coordination is not None:
+                group += [s for s in _coordination.fixed if s.date == day]
             slot = slots.get(day.weekday())
             if slot is None or len(group) > daily_capacity(context, slot, config) or sum(s.target_duration_minutes or 0 for s in group) > slot.available_minutes:
                 return False
@@ -200,9 +226,11 @@ def _distribute_week(week, context, config, other_sessions=(), status_observer=N
         return all(d in options for d, options in zip(dates, candidates))
     seed_valid = feasible(original)
     best_score = score(best) if seed_valid else None
+    if _coordination is not None:
+        _coordination.before_score = best_score
     nodes = 0
-    counts = Counter()
-    minutes = Counter()
+    counts = Counter(fixed_counts)
+    minutes = Counter(fixed_minutes)
     order = sorted(range(len(movable)), key=lambda i: (len(candidates[i]), i))
     if explicit_preferences:
         order = sorted(order, key=lambda i: (len(candidates[i]), preferred(movable[i]) is None, not movable[i].key_session, i))
@@ -236,7 +264,7 @@ def _distribute_week(week, context, config, other_sessions=(), status_observer=N
         for strategy, seed_order in (("restricted_preferred", order),
                                      ("reverse_restricted", list(reversed(order))),
                                      ("compatible_double", order)):
-            placed = {}; seed_counts = Counter(); seed_minutes = Counter(); draft = list(original)
+            placed = {}; seed_counts = Counter(fixed_counts); seed_minutes = Counter(fixed_minutes); draft = list(original)
             for i in seed_order:
                 options = candidates[i]
                 if strategy == "compatible_double":
