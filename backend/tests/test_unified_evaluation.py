@@ -233,7 +233,10 @@ def test_strength_partial_does_not_change_effective_duration(sample):
 def test_no_production_consumer_or_new_decisions():
     from pathlib import Path
     root = Path(__file__).resolve().parents[1]/"app"
-    assert not [p for p in root.rglob("*.py") if p.name!="unified_evaluation.py" and "unified_evaluation" in p.read_text(encoding="utf-8")]
+    # 7.2 is an explicitly authorized pure shadow consumer, not a production path.
+    shadow = {"unified_evaluation.py", "intent_outcome.py"}
+    assert not [p for p in root.rglob("*.py") if p.name not in shadow and "unified_evaluation" in p.read_text(encoding="utf-8")]
+    assert not [p for p in root.rglob("*.py") if p.name!="intent_outcome.py" and "intent_outcome" in p.read_text(encoding="utf-8")]
 
 
 def test_ambiguous_intent_links_are_not_counted_twice(sample):
