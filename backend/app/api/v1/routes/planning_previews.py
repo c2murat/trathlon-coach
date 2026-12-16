@@ -16,7 +16,7 @@ from app.application.planning_preview import (
     PlanningPreviewApplication, PlanningPreviewAthleteMismatchError,
     PlanningPreviewBlockedError, PlanningPreviewFingerprintMismatchError,
     PlanningPreviewGoalInvalidError, PlanningPreviewNotFoundError, PlanningPreviewLoadNotReconciledError,
-    TrainingPlanOverlapError, VISIBLE_TRAINING_PLAN_STATUSES,
+    TrainingPlanOverlapError, VISIBLE_TRAINING_PLAN_STATUSES, PlanningConflictReviewChangedError,
 )
 from app.application.training_plan_lifecycle import (
     TrainingPlanActiveConflictError, TrainingPlanInvalidTransitionError,
@@ -49,6 +49,8 @@ def _response(app: PlanningPreviewApplication, row) -> PlanningPreviewResponse:
 
 
 def _raise(error: Exception):
+    if isinstance(error, PlanningConflictReviewChangedError):
+        raise HTTPException(status_code=409, detail={"code":error.code}) from None
     if isinstance(error, PlanningPreviewNotFoundError):
         raise HTTPException(status_code=404, detail={"code": error.code}) from None
     if isinstance(error, PlanningPreviewAthleteMismatchError):
@@ -63,6 +65,7 @@ def _raise(error: Exception):
             "existing_training_plan_id": str(error.existing_training_plan_id),
             "existing_start_date": error.existing_start_date.isoformat(),
             "existing_end_date": error.existing_end_date.isoformat(),
+            "conflicts": error.conflicts,
         }) from None
     code = getattr(error, "code", "planning_preview_invalid")
     raise HTTPException(status_code=422, detail={"code": code}) from None
@@ -140,9 +143,18 @@ def accept_preview(preview_id: UUID, payload: PlanningPreviewAccept, current: Cu
             preview_id=preview_id, athlete_id=current.athlete_id,
             user_id=current.user_id, role=current.role,
             expected_fingerprint=payload.expected_fingerprint,
+            archive_conflicts=[c.model_dump() for c in payload.archive_conflicts] if payload.archive_conflicts is not None else None,
         )
         return TrainingPlanAcceptedResponse(training_plan_id=plan.id, preview_id=preview_id, status=plan.status)
-    except (PlanningPreviewNotFoundError, PlanningPreviewAthleteMismatchError, PlanningPreviewFingerprintMismatchError, PlanningPreviewGoalInvalidError, TrainingPlanOverlapError, PlanningPreviewLoadNotReconciledError) as error:
+    except (PlanningPreviewNotFoundError, PlanningPreviewAthleteMismatchError, PlanningPreviewFingerprintMismatchError, PlanningPreviewGoalInvalidError, TrainingPlanOverlapError, PlanningPreviewLoadNotReconciledError, PlanningConflictReviewChangedError) as error:
+        _raise(error)
+
+
+@router.get("/{preview_id}/conflicts")
+def get_preview_conflicts(preview_id: UUID, current: CurrentAthleteContext = Depends(generate), session: Session = Depends(get_db_session)):
+    try:
+        return PlanningPreviewApplication(session).conflicts(preview_id=preview_id,athlete_id=current.athlete_id)
+    except (PlanningPreviewNotFoundError,PlanningPreviewAthleteMismatchError,PlanningPreviewFingerprintMismatchError) as error:
         _raise(error)
 
 
@@ -228,3 +240,8 @@ def complete_training_plan(plan_id: UUID, current: CurrentAthleteContext = Depen
 @training_plans_router.post("/{plan_id}/archive")
 def archive_training_plan(plan_id: UUID, current: CurrentAthleteContext = Depends(generate), session: Session = Depends(get_db_session)):
     return _transition_training_plan(plan_id, "archive", current, session)
+
+
+@training_plans_router.post("/{plan_id}/restore")
+def restore_training_plan(plan_id: UUID, current: CurrentAthleteContext = Depends(generate), session: Session = Depends(get_db_session)):
+    return _transition_training_plan(plan_id, "restore", current, session)

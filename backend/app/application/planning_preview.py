@@ -65,6 +65,7 @@ class PlanningPreviewLoadNotReconciledError(PlanningPreviewError):
 
 
 class PlanningPreviewBlockedError(PlanningPreviewError): code = "planning_preview_blocked"
+class PlanningConflictReviewChangedError(PlanningPreviewError): code = "planning_conflict_review_changed"
 
 
 VISIBLE_TRAINING_PLAN_STATUSES = ("draft", "active")
@@ -76,10 +77,11 @@ PREVIEW_ARTIFACT_VERSION = "0.8F.9"
 class TrainingPlanOverlapError(PlanningPreviewError):
     code = "training_plan_overlap"
 
-    def __init__(self, plan: TrainingPlan):
+    def __init__(self, plan: TrainingPlan, conflicts=()):
         self.existing_training_plan_id = plan.id
         self.existing_start_date = plan.start_date
         self.existing_end_date = plan.end_date
+        self.conflicts = conflicts
         super().__init__(self.code)
 
 
@@ -234,10 +236,26 @@ class PlanningPreviewApplication:
         # trust stale metadata stored with a preview. No persistence is changed.
         return artifact.model_copy(update={"load_reconciliation": reconstructed.load_reconciliation})
 
-    def accept(self, *, preview_id: UUID, athlete_id: UUID, user_id: UUID, role: str, expected_fingerprint: str | None = None, fail_after_sessions: int | None = None) -> TrainingPlan:
+    def conflicts(self, *, preview_id, athlete_id):
+        from app.application.training_plan_lifecycle import TrainingPlanLifecycleApplication
+        row = self.get(preview_id=preview_id, athlete_id=athlete_id)
+        artifact = self.artifact(row)
+        lifecycle = TrainingPlanLifecycleApplication(self.session)
+        return {"preview_id":str(row.id), "fingerprint":artifact.fingerprint, "status":row.status,
+            "partial_replacement_supported":False,
+            "conflicts":[lifecycle.conflict_details(p,artifact.plan_start,artifact.plan_end)
+                for p in lifecycle.overlapping(athlete_id,artifact.plan_start,artifact.plan_end)] if row.status == "pending" else []}
+
+    def accept(self, *, preview_id: UUID, athlete_id: UUID, user_id: UUID, role: str, expected_fingerprint: str | None = None, fail_after_sessions: int | None = None, archive_conflicts=None) -> TrainingPlan:
         try:
+            from app.application.training_plan_lifecycle import TrainingPlanLifecycleApplication
+            # One lock order for accept, lifecycle and rescheduling: athlete first.
+            locked_athlete = self.session.scalar(select(AthleteProfile).where(
+                AthleteProfile.id == athlete_id).with_for_update().execution_options(populate_existing=True))
+            if locked_athlete is None:
+                raise PlanningPreviewAthleteMismatchError()
             persisted_role = role if role in {"owner", "athlete", "coach"} else None
-            row = self.session.scalar(select(TrainingPlanPreview).where(TrainingPlanPreview.id == preview_id).with_for_update())
+            row = self.session.scalar(select(TrainingPlanPreview).where(TrainingPlanPreview.id == preview_id).with_for_update().execution_options(populate_existing=True))
             if row is None:
                 raise PlanningPreviewNotFoundError()
             if row.athlete_profile_id != athlete_id:
@@ -249,6 +267,8 @@ class PlanningPreviewApplication:
                 if plan is None or plan.athlete_profile_id != athlete_id:
                     raise PlanningPreviewGoalInvalidError()
                 return plan
+            if row.status != "pending":
+                raise PlanningConflictReviewChangedError()
             artifact = self.artifact(row)
             goal_ids = tuple(item.competition_goal_id for item in artifact.goals)
             goals = tuple(self.session.scalars(select(CompetitionGoal).where(CompetitionGoal.id.in_(goal_ids)).order_by(CompetitionGoal.id)).all())
@@ -257,28 +277,31 @@ class PlanningPreviewApplication:
             # Serialize accept operations for this athlete. PostgreSQL holds this
             # row lock until commit/rollback, so a concurrent accept cannot pass
             # the overlap check using a stale view of the athlete's plans.
-            locked_athlete = self.session.scalar(
-                select(AthleteProfile)
-                .where(AthleteProfile.id == athlete_id)
-                .with_for_update()
-            )
-            if locked_athlete is None:
-                raise PlanningPreviewAthleteMismatchError()
-            overlap = self.session.scalar(
-                select(TrainingPlan)
-                .where(
-                    TrainingPlan.athlete_profile_id == athlete_id,
-                    TrainingPlan.status.in_(VISIBLE_TRAINING_PLAN_STATUSES),
-                    TrainingPlan.start_date <= artifact.plan_end,
-                    TrainingPlan.end_date >= artifact.plan_start,
-                )
-                .order_by(TrainingPlan.start_date, TrainingPlan.id)
-                .limit(1)
-            )
-            if overlap is not None:
-                raise TrainingPlanOverlapError(overlap)
+            lifecycle = TrainingPlanLifecycleApplication(self.session)
+            overlaps = lifecycle.overlapping(athlete_id, artifact.plan_start, artifact.plan_end)
+            details = [lifecycle.conflict_details(p, artifact.plan_start, artifact.plan_end) for p in overlaps]
+            if archive_conflicts is None:
+                if overlaps:
+                    raise TrainingPlanOverlapError(overlaps[0], details)
+            else:
+                requested = {str(c['plan_id']):c for c in archive_conflicts}
+                if (expected_fingerprint is None or len(requested) != len(archive_conflicts)
+                    or set(requested) != {str(p.id) for p in overlaps}):
+                    raise PlanningConflictReviewChangedError()
+                for detail in details:
+                    confirmation = requested[detail['plan_id']]
+                    if (confirmation.get('review_token') != detail['review_token']
+                        or confirmation.get('acknowledge_full_archive') is not True
+                        or ((detail['sessions_before'] or detail['sessions_after'])
+                            and confirmation.get('acknowledge_outside_horizon') is not True)):
+                        raise PlanningConflictReviewChangedError()
             if artifact.load_reconciliation is not None and artifact.load_reconciliation.acceptance_blocked:
                 raise PlanningPreviewLoadNotReconciledError(artifact.load_reconciliation)
+            for previous in overlaps:
+                lifecycle.stage_archive(previous)
+            self.session.flush()
+            if lifecycle.overlapping(athlete_id, artifact.plan_start, artifact.plan_end):
+                raise PlanningConflictReviewChangedError()
             plan = TrainingPlan(
                 athlete_profile_id=athlete_id,
                 title=f"Generated training plan {artifact.plan_start.isoformat()}–{artifact.plan_end.isoformat()}",

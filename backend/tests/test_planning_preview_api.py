@@ -74,7 +74,10 @@ def test_accept_api_returns_controlled_overlap_conflict():
         session.add(existing); session.commit()
         response = client.post(f"/planning/previews/{preview_id}/accept", json={"expected_fingerprint": source.fingerprint})
         assert response.status_code == 409
-        assert response.json()["detail"] == {
+        detail = response.json()["detail"]
+        conflicts = detail.pop("conflicts")
+        assert len(conflicts) == 1 and conflicts[0]["plan_id"] == str(existing.id)
+        assert detail == {
             "code": "training_plan_overlap",
             "existing_training_plan_id": str(existing.id),
             "existing_start_date": source.plan_start.isoformat(),

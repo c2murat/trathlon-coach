@@ -1,3 +1,4 @@
+import {planningChangedEvent} from "./planningEvents";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { ApiClient } from "../../services/apiClient";
 import type {
@@ -225,7 +226,8 @@ export function CalendarPage({
     const refresh=(event:Event)=>{const source=(event as CustomEvent<{athleteId?:string}>).detail?.athleteId;
       if(!source||!athleteId||source===athleteId)void load()};
     window.addEventListener(activitySyncCompletedEvent,refresh);
-    return()=>window.removeEventListener(activitySyncCompletedEvent,refresh);
+    window.addEventListener(planningChangedEvent,refresh);
+    return()=>{window.removeEventListener(activitySyncCompletedEvent,refresh);window.removeEventListener(planningChangedEvent,refresh)};
   },[client,athleteId,view,year,month]);
   const scopedExecution=execution&&(!athleteId||execution.athlete_id===athleteId)?execution:null;
   const evidenceFor=(id:string)=>scopedExecution?.sessions.find(x=>x.id===id&&x.date<scopedExecution.as_of_date);

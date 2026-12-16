@@ -24,7 +24,7 @@ import type {AuthenticatedUser,LoginCredentials,RegistrationInput} from "../type
 import type {Account,AccountUpdateRequest,PasswordChangeRequest} from "../features/account/accountTypes";
 import type {AthleteCreateRequest,AthleteCreateResponse} from "../types/athlete";
 import type {AthleteProfile,AthleteProfileUpdateRequest} from "../features/athleteProfile/athleteProfileTypes";
-import type {AcceptedTrainingPlan,ActivityLinkCandidate,AutoMatchResult,CatalogEvent,CatalogProvider,CatalogSearchFilters,CompetitionGoal,CompetitionGoalCreate,CompetitionGoalUpdate,PlannedSessionActivityLink,PlanningPreferences,PlanningPreferencesVersion,PlanningPreview,PlanningPreviewRequest,TrainingPlan,TrainingPlanSession,WebCompetitionSearchResponse} from "../types/planning";
+import type {PlanConflictReview,PlanArchiveConfirmation,AcceptedTrainingPlan,ActivityLinkCandidate,AutoMatchResult,CatalogEvent,CatalogProvider,CatalogSearchFilters,CompetitionGoal,CompetitionGoalCreate,CompetitionGoalUpdate,PlannedSessionActivityLink,PlanningPreferences,PlanningPreferencesVersion,PlanningPreview,PlanningPreviewRequest,TrainingPlan,TrainingPlanSession,WebCompetitionSearchResponse} from "../types/planning";
 
 export const CSRF_COOKIE_NAME="tricoach_csrf";
 export const CSRF_HEADER_NAME="X-CSRF-Token";
@@ -68,7 +68,9 @@ export interface ApiClient {
   createPlanningPreview?(input:PlanningPreviewRequest):Promise<PlanningPreview>;
   planningPreview?(id:string):Promise<PlanningPreview>;
   planningPreviewEvaluation?(id:string,weekStart?:string,availabilityOnly?:boolean):Promise<import("../types/previewEvaluation").PreviewEvaluation>;
-  acceptPlanningPreview?(id:string,fingerprint:string):Promise<AcceptedTrainingPlan>;
+  acceptPlanningPreview?(id:string,fingerprint:string,archiveConflicts?:PlanArchiveConfirmation[]):Promise<AcceptedTrainingPlan>;
+  planningPreviewConflicts?(id:string):Promise<PlanConflictReview>;
+  restoreTrainingPlan?(id:string):Promise<TrainingPlan>;
   trainingPlan?(id:string):Promise<TrainingPlan>;
   activateTrainingPlan?(id:string):Promise<TrainingPlan>;
   completeTrainingPlan?(id:string):Promise<TrainingPlan>;
@@ -162,7 +164,9 @@ export class FetchApiClient implements ApiClient {
   createPlanningPreview(input:PlanningPreviewRequest){return this.request<PlanningPreview>("/planning/previews",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(input)})}
   planningPreview(id:string){return this.request<PlanningPreview>(`/planning/previews/${encodeURIComponent(id)}`)}
   planningPreviewEvaluation(id:string,weekStart?:string,availabilityOnly=false){const query=new URLSearchParams();if(weekStart)query.set("week_start",weekStart);if(availabilityOnly)query.set("availability_only","true");return this.request<import("../types/previewEvaluation").PreviewEvaluation>(`/planning/previews/${encodeURIComponent(id)}/evaluation${query.size?`?${query}`:""}`)}
-  acceptPlanningPreview(id:string,fingerprint:string){return this.request<AcceptedTrainingPlan>(`/planning/previews/${encodeURIComponent(id)}/accept`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({expected_fingerprint:fingerprint})})}
+  acceptPlanningPreview(id:string,fingerprint:string,archiveConflicts?:PlanArchiveConfirmation[]){return this.request<AcceptedTrainingPlan>(`/planning/previews/${encodeURIComponent(id)}/accept`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({expected_fingerprint:fingerprint,...(archiveConflicts?{archive_conflicts:archiveConflicts}:{})})})}
+  planningPreviewConflicts(id:string){return this.request<PlanConflictReview>(`/planning/previews/${encodeURIComponent(id)}/conflicts`)}
+  restoreTrainingPlan(id:string){return this.request<TrainingPlan>(`/training-plans/${encodeURIComponent(id)}/restore`,{method:"POST"})}
   trainingPlan(id:string){return this.request<TrainingPlan>(`/training-plans/${encodeURIComponent(id)}`)}
   activateTrainingPlan(id:string){return this.request<TrainingPlan>(`/training-plans/${encodeURIComponent(id)}/activate`,{method:"POST"})}
   completeTrainingPlan(id:string){return this.request<TrainingPlan>(`/training-plans/${encodeURIComponent(id)}/complete`,{method:"POST"})}

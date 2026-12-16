@@ -33,6 +33,13 @@ export interface ActivityLinkCandidate extends LinkedActivitySummary {local_date
 export interface AutoMatchResult {classification:"clear_match"|"ambiguous"|"no_match";reason:string;candidates:ActivityLinkCandidate[];link:PlannedSessionActivityLink|null}
 export interface TrainingPlan {id:string;athlete_profile_id:string;title:string;start_date:string;end_date:string;status:string;origin:string;algorithm_version:string;goals:Array<{competition_goal_id:string;relationship:string}>;sessions:TrainingPlanSession[]}
 export interface AcceptedTrainingPlan {training_plan_id:string;preview_id:string;status:string}
+export interface PlanConflict {
+ plan_id:string;title:string;status:string;start_date:string;end_date:string;overlap_start:string;overlap_end:string;
+ total_sessions:number;affected_sessions:number;sessions_before:number;sessions_after:number;linked_sessions:number;affected_linked_sessions:number;
+ review_token:string;available_options:string[];
+}
+export interface PlanConflictReview {preview_id:string;fingerprint:string;status:string;partial_replacement_supported:boolean;conflicts:PlanConflict[]}
+export interface PlanArchiveConfirmation {plan_id:string;review_token:string;acknowledge_full_archive:boolean;acknowledge_outside_horizon:boolean}
 
 export type DiagnosticLoadValue = string | number | null;
 export interface PrescribedLoadEstimate {value:DiagnosticLoadValue;minimum:DiagnosticLoadValue;maximum:DiagnosticLoadValue;known_subtotal:DiagnosticLoadValue;methods:string[];quality:string;coverage:string;warnings:string[]}

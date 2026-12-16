@@ -1,3 +1,4 @@
+import {notifyPlanningChanged} from "./planningEvents";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AppLink } from "../../app/usePathname";
 import { activitySyncCompletedEvent } from "../../components/ActivitySyncButton";
@@ -353,7 +354,7 @@ export function TrainingPlanPage({
   const id = idFromPath();
   const [plan, setPlan] = useState<TrainingPlan | null>(null);
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState<"activate" | "complete" | "archive" | null>(null);
+  const [busy, setBusy] = useState<"activate" | "complete" | "archive" | "restore" | null>(null);
   const generation = useRef(0);
   const submitLock = useRef(false);
 
@@ -387,11 +388,11 @@ export function TrainingPlanPage({
     );
   }, [plan]);
 
-  const transition = async (action: "activate" | "complete" | "archive") => {
+  const transition = async (action: "activate" | "complete" | "archive" | "restore") => {
     if (!plan || busy || submitLock.current) return;
     if (
       action !== "activate" &&
-      !window.confirm(action === "complete" ? "¿Marcar este plan como completado?" : "¿Archivar este plan?")
+      !window.confirm(action === "restore" ? "¿Restaurar este plan como borrador? Solo se permite si no hay planes que se solapen." : action === "complete" ? "¿Marcar este plan como completado?" : "¿Archivar este plan? Se conservarán sesiones, actividades y vínculos; dejará de mostrarse en el calendario.")
     )
       return;
     const request =
@@ -399,13 +400,14 @@ export function TrainingPlanPage({
         ? client.activateTrainingPlan
         : action === "complete"
           ? client.completeTrainingPlan
-          : client.archiveTrainingPlan;
+          : action === "restore" ? client.restoreTrainingPlan : client.archiveTrainingPlan;
     if (!request) return;
     submitLock.current = true;
     setBusy(action);
     setError("");
     try {
       setPlan(await request.call(client, id));
+      notifyPlanningChanged(athleteId,id);
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {
@@ -456,6 +458,7 @@ export function TrainingPlanPage({
           Plan completado
         </p>
       )}
+      {plan.status === "archived" && canManage && <button className="button" disabled={Boolean(busy)} onClick={()=>void transition("restore")}>{busy === "restore" ? "Restaurando…" : "Restaurar como borrador"}</button>}
       {plan.status === "archived" && (
         <p role="status" className="info-banner">
           Plan archivado
