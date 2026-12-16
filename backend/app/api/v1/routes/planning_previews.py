@@ -25,6 +25,10 @@ from app.application.training_plan_lifecycle import (
 from app.db.session import get_db_session
 from app.db.models import PlannedTrainingSession, StructuredWorkout, TrainingPlan, TrainingPlanGoal
 from app.domains.planning.contracts import PlanningRequest
+from app.core.settings import Settings, get_settings
+from app.application.preview_evaluation import observe_preview
+from app.api.v1.schemas.preview_evaluation import PlanningEvaluationResponse
+import logging
 
 
 router = APIRouter(prefix="/planning/previews", tags=["planning-previews"])
@@ -139,6 +143,32 @@ def accept_preview(preview_id: UUID, payload: PlanningPreviewAccept, current: Cu
         return TrainingPlanAcceptedResponse(training_plan_id=plan.id, preview_id=preview_id, status=plan.status)
     except (PlanningPreviewNotFoundError, PlanningPreviewAthleteMismatchError, PlanningPreviewFingerprintMismatchError, PlanningPreviewGoalInvalidError, TrainingPlanOverlapError, PlanningPreviewLoadNotReconciledError) as error:
         _raise(error)
+
+
+@router.get("/{preview_id}/evaluation", response_model=PlanningEvaluationResponse)
+def get_preview_evaluation(preview_id: UUID, week_start: date | None = None, availability_only: bool = False,
+                          current: CurrentAthleteContext = Depends(read), session: Session = Depends(get_db_session),
+                          settings: Settings = Depends(get_settings)):
+    app=PlanningPreviewApplication(session)
+    try:
+        row=app.get(preview_id=preview_id,athlete_id=current.athlete_id)
+    except (PlanningPreviewNotFoundError,PlanningPreviewAthleteMismatchError) as error:
+        _raise(error)
+    if not settings.planning_evaluation_enabled:
+        return {"status":"DISABLED","summary":None,"week":None,"message":"Evaluación observacional desactivada."}
+    if availability_only:
+        return {"status":"AVAILABLE","summary":None,"week":None,"message":"Evaluación informativa disponible."}
+    try:
+        artifact=app.artifact(row)
+        if artifact.athlete_id!=current.athlete_id:
+            raise PlanningPreviewAthleteMismatchError()
+        return observe_preview(artifact,week_start)
+    except PlanningPreviewAthleteMismatchError as error:
+        _raise(error)
+    except Exception as error:
+        # Explicit development signal without payloads, athlete IDs or exception text.
+        logging.getLogger(__name__).warning("preview_observation_failed type=%s",type(error).__name__)
+        return {"status":"ERROR","summary":None,"week":None,"message":"No se ha podido obtener la evaluación. Puedes seguir revisando el calendario."}
 
 
 @training_plans_router.get("/sessions")

@@ -235,10 +235,12 @@ def test_no_production_consumer_or_new_decisions():
     root = Path(__file__).resolve().parents[1]/"app"
     # 7.2-7.4 are explicitly authorized pure shadow consumers, not production paths.
     shadow = {"unified_evaluation.py", "intent_outcome.py", "load_outcome.py", "unified_diagnostics.py"}
-    assert not [p for p in root.rglob("*.py") if p.name not in shadow and "unified_evaluation" in p.read_text(encoding="utf-8")]
-    assert not [p for p in root.rglob("*.py") if p.name not in {"intent_outcome.py", "load_outcome.py", "unified_diagnostics.py"} and "intent_outcome" in p.read_text(encoding="utf-8")]
-    assert not [p for p in root.rglob("*.py") if p.name not in {"load_outcome.py", "unified_diagnostics.py"} and "load_outcome" in p.read_text(encoding="utf-8")]
-    assert not [p for p in root.rglob("*.py") if p.name!="unified_diagnostics.py" and "unified_diagnostics" in p.read_text(encoding="utf-8")]
+    # 8.2 authorizes only this request-scoped observational adapter, never decisions.
+    observation = root/"application"/"preview_evaluation.py"
+    assert not [p for p in root.rglob("*.py") if p!=observation and p.name not in shadow and "unified_evaluation" in p.read_text(encoding="utf-8")]
+    assert not [p for p in root.rglob("*.py") if p!=observation and p.name not in {"intent_outcome.py", "load_outcome.py", "unified_diagnostics.py"} and "intent_outcome" in p.read_text(encoding="utf-8")]
+    assert not [p for p in root.rglob("*.py") if p!=observation and p.name not in {"load_outcome.py", "unified_diagnostics.py"} and "load_outcome" in p.read_text(encoding="utf-8")]
+    assert not [p for p in root.rglob("*.py") if p!=observation and p.name!="unified_diagnostics.py" and "unified_diagnostics" in p.read_text(encoding="utf-8")]
 
 
 def test_ambiguous_intent_links_are_not_counted_twice(sample):

@@ -28,7 +28,7 @@ def audit_imports():
         text = path.read_text(encoding="utf-8")
         for name in COMPONENTS:
             if name in text:
-                assert path.stem in COMPONENTS, "PRODUCTIVE_SHADOW_CONSUMER"
+                assert path.stem in COMPONENTS or path==app/"application"/"preview_evaluation.py", "PRODUCTIVE_SHADOW_CONSUMER"
                 consumers[name].append(path.relative_to(app).as_posix())
         if path.stem in COMPONENTS:
             imports = []

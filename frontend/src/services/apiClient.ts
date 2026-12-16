@@ -67,6 +67,7 @@ export interface ApiClient {
   savePlanningPreferences?(input:PlanningPreferences):Promise<PlanningPreferencesVersion>;
   createPlanningPreview?(input:PlanningPreviewRequest):Promise<PlanningPreview>;
   planningPreview?(id:string):Promise<PlanningPreview>;
+  planningPreviewEvaluation?(id:string,weekStart?:string,availabilityOnly?:boolean):Promise<import("../types/previewEvaluation").PreviewEvaluation>;
   acceptPlanningPreview?(id:string,fingerprint:string):Promise<AcceptedTrainingPlan>;
   trainingPlan?(id:string):Promise<TrainingPlan>;
   activateTrainingPlan?(id:string):Promise<TrainingPlan>;
@@ -160,6 +161,7 @@ export class FetchApiClient implements ApiClient {
   savePlanningPreferences(input:PlanningPreferences){return this.request<PlanningPreferencesVersion>("/planning/preferences",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(input)})}
   createPlanningPreview(input:PlanningPreviewRequest){return this.request<PlanningPreview>("/planning/previews",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(input)})}
   planningPreview(id:string){return this.request<PlanningPreview>(`/planning/previews/${encodeURIComponent(id)}`)}
+  planningPreviewEvaluation(id:string,weekStart?:string,availabilityOnly=false){const query=new URLSearchParams();if(weekStart)query.set("week_start",weekStart);if(availabilityOnly)query.set("availability_only","true");return this.request<import("../types/previewEvaluation").PreviewEvaluation>(`/planning/previews/${encodeURIComponent(id)}/evaluation${query.size?`?${query}`:""}`)}
   acceptPlanningPreview(id:string,fingerprint:string){return this.request<AcceptedTrainingPlan>(`/planning/previews/${encodeURIComponent(id)}/accept`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({expected_fingerprint:fingerprint})})}
   trainingPlan(id:string){return this.request<TrainingPlan>(`/training-plans/${encodeURIComponent(id)}`)}
   activateTrainingPlan(id:string){return this.request<TrainingPlan>(`/training-plans/${encodeURIComponent(id)}/activate`,{method:"POST"})}

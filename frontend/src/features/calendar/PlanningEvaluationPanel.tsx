@@ -1,0 +1,43 @@
+import {useEffect,useRef,useState} from "react";
+import type {ApiClient} from "../../services/apiClient";
+import {dateLabel} from "./competitionLabels";
+import {sportLabel} from "./planningFormat";
+import "./planningEvaluation.css";
+
+import type {PreviewEvaluation,Value} from "../../types/previewEvaluation";
+
+const number=(value:Value)=>value===null?"Sin datos":new Intl.NumberFormat("es-ES",{maximumFractionDigits:2}).format(Number(value));
+const phases:Record<string,string>={BASE:"Base",BUILD:"Desarrollo",SPECIFIC:"Específica",TAPER:"Taper",COMPETITION:"Competición",RECOVERY:"Recuperación",MAINTENANCE:"Mantenimiento",PREPARATION:"Preparación"};
+const differences:Record<string,string>={budget_vs_assigned:"Asignación menos presupuesto",assigned_vs_estimated:"Estimación menos asignación",budget_vs_estimated:"Estimación menos presupuesto"};
+
+export function PlanningEvaluationPanel({client,previewId,fingerprint,athleteId}:{client:ApiClient;previewId:string;fingerprint:string;athleteId:string}){
+ const [result,setResult]=useState<PreviewEvaluation|null>(null),[busy,setBusy]=useState(false),[selected,setSelected]=useState("");
+ const generation=useRef(0),requestLock=useRef(false);
+ const failed:PreviewEvaluation={status:"ERROR",summary:null,week:null,message:"No se ha podido obtener la evaluación. Puedes seguir revisando el calendario."};
+ useEffect(()=>{const run=++generation.current;requestLock.current=false;setResult(null);setBusy(false);setSelected("");
+  if(client.planningPreviewEvaluation)void client.planningPreviewEvaluation(previewId,undefined,true).then(value=>{if(run===generation.current)setResult(value)}).catch(()=>{if(run===generation.current)setResult(failed)});
+  return()=>{generation.current++};
+ },[client,previewId,fingerprint,athleteId]);
+ const load=async(week?:string)=>{if(!client.planningPreviewEvaluation||requestLock.current)return;requestLock.current=true;const run=++generation.current;setBusy(true);
+  try{const value=await client.planningPreviewEvaluation(previewId,week);if(run===generation.current){setResult(value.fingerprint&&value.fingerprint!==fingerprint?failed:value);if(!week&&value.summary)setSelected(value.summary.week_starts[0]??"")}}
+  catch{if(run===generation.current)setResult(failed)}finally{if(run===generation.current){requestLock.current=false;setBusy(false)}}};
+ if(!result||result.status==="DISABLED")return null;
+ const summary=result.summary,week=result.week;
+ return <section className="planning-summary planning-evaluation" aria-label="Evaluación del plan"><h2>Evaluación del plan</h2><p>Resumen informativo de tu planificación. Los datos no disponibles no implican cumplimiento.</p>
+ {busy&&<p role="status">Consultando evaluación…</p>}
+ {(result.status==="ERROR"||result.status==="UNAVAILABLE")&&<p role="status">{result.message}</p>}
+ {!summary?<button type="button" disabled={busy} onClick={()=>void load()}>Ver evaluación del plan</button>:<>
+ <dl className="evaluation-grid"><div><dt>Semanas</dt><dd>{summary.weeks}</dd></div><div><dt>Sesiones previstas</dt><dd>{number(summary.planned)}</dd></div><div><dt>Construidas</dt><dd>{number(summary.constructed)}</dd></div><div><dt>Asignadas</dt><dd>{number(summary.assigned)}</dd></div><div><dt>No asignadas</dt><dd>{number(summary.unassigned)}</dd></div></dl>
+ <p>Fases: {summary.phases.map(p=>phases[p]??p).join(", ")}</p>
+ <div className="evaluation-controls"><label>Semana de evaluación<select value={selected} onChange={event=>setSelected(event.target.value)}>{summary.week_starts.map(start=><option key={start} value={start}>{dateLabel(start)}</option>)}</select></label><button type="button" disabled={busy||!selected} onClick={()=>void load(selected)}>Consultar semana</button></div>
+ {result.status==="PARTIAL"&&<p role="status">Evaluación parcial: algunas correspondencias u objetivos no están disponibles.</p>}
+ </>}
+ {week&&<article aria-label="Evaluación semanal"><h3>{dateLabel(week.start)} — {dateLabel(week.end)}</h3><dl className="evaluation-grid"><div><dt>Previstas</dt><dd>{number(week.planned)}</dd></div><div><dt>Construidas esta semana</dt><dd>{number(week.constructed)}</dd></div><div><dt>Asignadas esta semana</dt><dd>{number(week.assigned)}</dd></div><div><dt>No asignadas esta semana</dt><dd>{number(week.unassigned)}</dd></div><div><dt>Duración prescrita</dt><dd>{week.duration_minutes===null?"Sin datos":`${number(week.duration_minutes)} min`}</dd></div></dl>
+ <div className="evaluation-table"><table><caption>Frecuencia y volumen por disciplina</caption><thead><tr><th scope="col">Disciplina</th><th scope="col">Previstas</th><th scope="col">Asignadas</th><th scope="col">Construidas</th><th scope="col">Volumen comparable</th></tr></thead><tbody>{week.disciplines.map(d=><tr key={d.sport}><th scope="row">{sportLabel(d.sport)}</th><td>{number(d.expected)}</td><td>{number(d.assigned)}</td><td>{number(d.constructed)}</td><td>{d.comparable_volume_minutes===null?"Sin objetivo comparable":`${number(d.comparable_volume_minutes)} min`}</td></tr>)}</tbody></table></div>
+ <h3>Carga de la semana</h3><dl className="evaluation-grid"><div><dt>Presupuesto</dt><dd>{number(week.load.budget)}</dd></div><div><dt>Asignación</dt><dd>{number(week.load.assigned)}</dd></div><div><dt>Estimación</dt><dd>{number(week.load.estimated)}</dd></div></dl><p>{week.load_note}</p>
+ <ul>{week.differences.map(d=><li key={d.name}>{differences[d.name]??"Diferencia de planificación"}: {d.value===null?"No evaluable":number(d.value)}</li>)}</ul>
+ {week.notices.length>0&&<div aria-label="Observaciones de planificación">{week.notices.map(n=><p key={`${n.code}:${n.text}`}><strong>{n.category==="backed_constraint"?"Restricción respaldada":n.category==="planning_difference"?"Diferencia de planificación":"Información"}:</strong> {n.text}</p>)}</div>}
+ {week.limitations.map(text=><p key={text}>{text}</p>)}
+ </article>}
+ </section>;
+}
