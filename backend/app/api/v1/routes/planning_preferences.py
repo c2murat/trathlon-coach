@@ -8,6 +8,7 @@ from app.api.v1.schemas.planning_preferences import PlanningPreferencesResponse
 from app.application.planning_preferences import (
     PlanningPreferencesApplication,
     PlanningPreferencesNotFoundError,
+    PlanningFrequencyStorageUnavailable,
     preferences_from_row,
 )
 from app.db.session import get_db_session
@@ -50,6 +51,9 @@ def replace_preferences(
         row = PlanningPreferencesApplication(session).replace(current.athlete_id, current.user_id, payload)
         session.commit()
         return _response(row)
+    except PlanningFrequencyStorageUnavailable:
+        session.rollback()
+        raise HTTPException(status_code=409, detail={"code": "planning_frequency_storage_unavailable"}) from None
     except IntegrityError as error:
         session.rollback()
         raise HTTPException(

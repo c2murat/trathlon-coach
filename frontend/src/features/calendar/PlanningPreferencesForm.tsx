@@ -1,4 +1,5 @@
-import type { PlanningPreferences } from "../../types/planning";
+import type { PlanningDiscipline, PlanningPreferences } from "../../types/planning";
+import "./planningEvaluation.css";
 const days = [
   "Lunes",
   "Martes",
@@ -26,12 +27,17 @@ export function PlanningPreferencesForm({
   value,
   onChange,
   disabled,
+  disciplines=["swimming","cycling","running","strength"],
 }: {
   value: PlanningPreferences;
   onChange(value: PlanningPreferences): void;
   disabled: boolean;
+  disciplines?: PlanningDiscipline[];
 }) {
   const slots = new Map(value.availability_slots.map((x) => [x.weekday, x]));
+  const custom=value.discipline_sessions_per_week!=null;
+  const labels:Record<PlanningDiscipline,string>={swimming:"Natación",cycling:"Ciclismo",running:"Carrera",strength:"Fuerza"};
+  const setFrequencies=(frequencies:Partial<Record<PlanningDiscipline,number>>)=>onChange({...value,discipline_sessions_per_week:frequencies,target_sessions_per_week:Object.values(frequencies).reduce((a,b)=>a+(b??0),0),strength_sessions_per_week:frequencies.strength??0});
   const patch = (
     weekday: number,
     part: { available_minutes?: number; max_sessions?: number },
@@ -62,6 +68,9 @@ export function PlanningPreferencesForm({
   return (
     <fieldset className="planning-preferences" disabled={disabled}>
       <legend>Disponibilidad y preferencias</legend>
+      <label>Modo de planificación<select value={custom?"custom":"automatic"} onChange={event=>event.target.value==="automatic"?onChange({...value,discipline_sessions_per_week:null}):setFrequencies(Object.fromEntries(disciplines.map(sport=>[sport,sport==="strength"?value.strength_sessions_per_week:0])))}><option value="automatic">Automático</option><option value="custom">Frecuencias personalizadas</option></select></label>
+      <p>La frecuencia habitual incluye fuerza. Los máximos son límites obligatorios; el descanso y los días de largos son preferencias.</p>
+      {custom&&<fieldset className="discipline-frequencies"><legend>Frecuencias habituales por disciplina</legend><div className="evaluation-grid">{disciplines.map(sport=><label key={sport} className={`frequency-sport frequency-sport--${sport}`}>{labels[sport]} habitual<input type="number" min="0" max={sport==="strength"?7:28} value={value.discipline_sessions_per_week?.[sport]??0} onChange={event=>setFrequencies({...value.discipline_sessions_per_week,[sport]:Number(event.target.value)})}/></label>)}</div><p>Total habitual: {value.target_sessions_per_week??0}. Se adapta al horizonte parcial y a las reglas de fase existentes; si no cabe, el preview debe explicar el conflicto.</p></fieldset>}
       <div className="availability-grid">
         <span className="sr-only">Días disponibles</span>
         {days.map((name, weekday) => {
@@ -158,6 +167,7 @@ export function PlanningPreferencesForm({
         <label>
           Sesiones por semana
           <input type="number" min="1" max={Math.min(28, value.max_sessions_per_week)}
+            readOnly={custom}
             value={value.target_sessions_per_week ?? ""}
             onChange={e => onChange({...value, target_sessions_per_week: e.target.value === "" ? null : Number(e.target.value)})} />
         </label>
@@ -165,6 +175,7 @@ export function PlanningPreferencesForm({
         <label>
           Sesiones de fuerza
           <input
+            readOnly={custom}
             type="number"
             min="0"
             max="7"

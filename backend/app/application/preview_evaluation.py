@@ -4,6 +4,9 @@ No cache, builder, new estimate, context reconstruction or persistence. Only
 stored evidence is expanded; missing build inventories remain unknown.
 """
 from datetime import date
+from app.domains.planning.contracts import context_fingerprint
+from app.domains.planning.weekly_intent import PlanningIntentShadowReport
+from app.domains.planning.unified_evaluation import IntentBuildSnapshot, BuiltIntentWorkout
 
 from app.domains.planning.unified_evaluation import assemble_week_evaluation
 from app.domains.planning.intent_outcome import reconcile_intent_outcome
@@ -11,7 +14,91 @@ from app.domains.planning.load_outcome import reconcile_load
 from app.domains.planning.unified_diagnostics import generate_unified_diagnostics
 
 
-def observe_preview(artifact, week_start: date | None = None):
+def capture_preview_evidence(artifact, shadow, drafts=None):
+    """Called by the generating producer only; never backfills an old preview."""
+    if (shadow.athlete_id, shadow.context_fingerprint, shadow.plan_fingerprint) != (artifact.athlete_id, artifact.context_fingerprint, artifact.session_plan.fingerprint):
+        raise ValueError("CAPTURE_SCOPE_MISMATCH")
+    captures = {}
+    for row, week in zip(shadow.weeks, artifact.session_plan.weeks, strict=True):
+        records = []
+        for observation in row.comparison.actual_placement:
+            if observation.intent_id is None:
+                continue
+            matches = [i for i, pair in enumerate(artifact.sessions) if pair.prescription.date == observation.date
+                and pair.prescription.discipline == observation.sport and pair.prescription.session_type.value == observation.role
+                and pair.prescription.target_duration_minutes == observation.target_duration_minutes
+                and pair.prescription.target_load == observation.allocated_load]
+            if len(matches) != 1:
+                raise ValueError("CAPTURE_WORKOUT_REFERENCE_AMBIGUOUS")
+            index = matches[0]
+            records.append({"intent_id":observation.intent_id, "artifact_index":index,
+                            "fingerprint":artifact.sessions[index].workout.fingerprint})
+        linked = {r["intent_id"] for r in records}
+        for intended in row.intent.session_intents:
+            if intended.intent_id not in linked and drafts and intended.intent_id in drafts:
+                records.append({"intent_id":intended.intent_id,"workout":drafts[intended.intent_id].model_dump(mode="json")})
+        captures[week.week_start.isoformat()] = {"records":records,
+            "unassigned":sum(d.code == "MISSING_ROLE" for d in row.comparison.discrepancies)}
+    data = {"version":1,"athlete_id":str(artifact.athlete_id),"artifact_fingerprint":artifact.fingerprint,
+        "context_fingerprint":artifact.context_fingerprint,"plan_fingerprint":artifact.session_plan.fingerprint,
+        "intent_report":shadow.model_dump(mode="json"),"weeks":captures}
+    return {**data,"snapshot":context_fingerprint(data)}
+
+
+def decode_preview_evidence(artifact, payload):
+    if payload is None:
+        return None, {}
+    data = {k:v for k,v in payload.items() if k != "snapshot"}
+    if (payload.get("snapshot") != context_fingerprint(data) or payload.get("version") != 1
+            or (payload.get("athlete_id"),payload.get("artifact_fingerprint"),payload.get("context_fingerprint"),payload.get("plan_fingerprint")) !=
+               (str(artifact.athlete_id),artifact.fingerprint,artifact.context_fingerprint,artifact.session_plan.fingerprint)):
+        raise ValueError("OBSERVATION_EVIDENCE_SCOPE_MISMATCH")
+    shadow = PlanningIntentShadowReport.model_validate(payload["intent_report"])
+    if (shadow.athlete_id,shadow.context_fingerprint,shadow.plan_fingerprint) != (artifact.athlete_id,artifact.context_fingerprint,artifact.session_plan.fingerprint):
+        raise ValueError("OBSERVATION_INTENT_SCOPE_MISMATCH")
+    if tuple(r.intent.week_start for r in shadow.weeks) != tuple(w.week_start for w in artifact.session_plan.weeks):
+        raise ValueError("OBSERVATION_HORIZON_MISMATCH")
+    inventories = {}
+    for row in shadow.weeks:
+        structural = next((r.intent for r in artifact.structural_planning.weeks if r.intent.week_start == row.intent.week_start),None) if artifact.structural_planning else None
+        if structural is not None and row.intent != structural:
+            raise ValueError("OBSERVATION_STRUCTURAL_INTENT_MISMATCH")
+        records = []
+        capture = payload["weeks"][row.intent.week_start.isoformat()]
+        for record in capture["records"]:
+            if "artifact_index" in record:
+                index = record["artifact_index"]
+                if not isinstance(index,int) or index < 0 or index >= len(artifact.sessions):
+                    raise ValueError("OBSERVATION_WORKOUT_INDEX")
+                pair = artifact.sessions[index]
+                observation = next((o for o in row.comparison.actual_placement if o.intent_id == record["intent_id"]),None)
+                if (pair.workout.fingerprint != record["fingerprint"] or observation is None or
+                        (pair.prescription.date,pair.prescription.discipline,pair.prescription.session_type.value,pair.prescription.target_duration_minutes,pair.prescription.target_load) !=
+                        (observation.date,observation.sport,observation.role,observation.target_duration_minutes,observation.allocated_load)):
+                    raise ValueError("OBSERVATION_WORKOUT_BINDING_MISMATCH")
+                workout = pair.workout
+            else:
+                workout = record["workout"]
+            records.append(BuiltIntentWorkout.model_validate({"intent_id":record["intent_id"],"workout":workout}))
+        ids = [r.intent_id for r in records]
+        if len(set(ids)) != len(ids) or not set(ids) <= {s.intent_id for s in row.intent.session_intents}:
+            raise ValueError("OBSERVATION_BUILD_PARTITION")
+        for record in records:
+            desired = next(s for s in row.intent.session_intents if s.intent_id == record.intent_id)
+            if (record.workout.context_fingerprint != artifact.context_fingerprint
+                    or record.workout.session_type.value != desired.role
+                    or (record.workout.buildable and record.workout.sport != desired.sport)):
+                raise ValueError("OBSERVATION_BUILD_SCOPE_MISMATCH")
+        if capture["unassigned"] != sum(d.code == "MISSING_ROLE" for d in row.comparison.discrepancies):
+            raise ValueError("OBSERVATION_UNASSIGNED_COUNT")
+        inventories[row.intent.week_start] = IntentBuildSnapshot(athlete_id=artifact.athlete_id,
+            context_fingerprint=artifact.context_fingerprint,week_start=row.intent.week_start,
+            intent_snapshot=context_fingerprint(row.intent),complete=True,records=tuple(records))
+    return shadow, inventories
+
+
+def observe_preview(artifact, week_start: date | None = None, *, evidence=None):
+    shadow, inventories = decode_preview_evidence(artifact,evidence)
     weeks=artifact.session_plan.weeks
     structural={r.intent.week_start:r for r in artifact.structural_planning.weeks} if artifact.structural_planning else {}
     assigned=sum(s.discipline!="competition" for w in weeks for s in w.sessions)
@@ -21,13 +108,20 @@ def observe_preview(artifact, week_start: date | None = None):
         "assigned":assigned,"unassigned":unassigned,
         "constructed":sum(r.generated_workout_count for r in structural.values()) if len(structural)==len(weeks) and all(r.generated_workout_count is not None for r in structural.values()) else None,
         "week_starts":[w.week_start.isoformat() for w in weeks]}
+    if shadow is not None:
+        summary.update(planned=sum(r.intent.resolved_sessions for r in shadow.weeks),
+            constructed=sum(r.workout.buildable for inventory in inventories.values() for r in inventory.records),
+            unassigned=sum(r["unassigned"] for r in evidence["weeks"].values()))
     result={"status":"PARTIAL" if weeks else "UNAVAILABLE","fingerprint":artifact.fingerprint,"summary":summary,"week":None,
         "message":"Evaluación informativa de la planificación. Los datos no disponibles no implican cumplimiento."}
     if week_start is None:return result
     week=next((w for w in weeks if w.week_start==week_start),None)
     if week is None:return {**result,"status":"UNAVAILABLE","message":"Esta semana no pertenece a la vista previa."}
     intent=structural[week_start].intent if week_start in structural else None
-    evaluation=assemble_week_evaluation(artifact,week_start,route="preview_observation/effective")
+    if shadow is not None:
+        intent=next(r.intent for r in shadow.weeks if r.intent.week_start == week_start)
+    evaluation=assemble_week_evaluation(artifact,week_start,route="preview_observation/effective",
+        intent_shadow=shadow,built=inventories.get(week_start))
     outcome=reconcile_intent_outcome(evaluation,intent=intent,week=week,artifact=artifact)
     loads=reconcile_load(evaluation,outcome,artifact=artifact,intent=intent,week=week)
     diagnostics=generate_unified_diagnostics(evaluation,outcome,loads,artifact=artifact,week=week)
@@ -41,6 +135,11 @@ def observe_preview(artifact, week_start: date | None = None):
             "comparable_volume_minutes":volume.result if volume and volume.coverage=="COMPLETE" else None})
     names={"budget":"budget","assigned":"assigned","estimated":"estimated_assigned"}
     load_values={key:next((m.value for m in loads.measures if m.subject=="week" and m.name==name),None) for key,name in names.items()}
+    legacy_load=next((w for w in artifact.load_reconciliation.weeks if w.week_start == week_start),None) if artifact.load_reconciliation else None
+    load_values.update(quality=legacy_load.quality if legacy_load else None,
+        coverage=legacy_load.coverage if legacy_load else None,
+        methods=sorted({m for s in legacy_load.sessions for m in s.prescribed_load_estimate.methods}) if legacy_load else [],
+        unit="puntos de carga")
     differences=[{"name":c.fact.name,"value":c.fact.difference,"coverage":c.fact.coverage} for c in loads.comparisons if c.fact.subject=="week" and c.fact.name in {"budget_vs_assigned","assigned_vs_estimated","budget_vs_estimated"}]
     copy={"SESSION_UNASSIGNED":"Hay una sesión prevista que no se ha podido asignar a esta semana.",
         "SESSION_NOT_BUILT":"Falta construir una sesión prevista.","FREQUENCY_DIFFERENCE":"La frecuencia asignada difiere de la intención prevista.",
@@ -59,9 +158,18 @@ def observe_preview(artifact, week_start: date | None = None):
     notices=list({(n["code"],n["text"]):n for n in notices}.values())
     partial=any(q.state=="UNKNOWN" for q in evaluation.quantities if q.semantic!="OBSERVED") or any(f.coverage in {"UNAVAILABLE","PARTIAL"} for f in outcome.comparisons)
     result.update(status="PARTIAL" if partial else "AVAILABLE",week={"start":week.week_start.isoformat(),"end":week.week_end.isoformat(),
+        "phase":intent.phase if intent else None,"habitual_sessions":intent.requested_sessions if intent else None,
+        "horizon_days":sum(e.value for e in intent.phase_exposure) if intent else None,
         "planned":quantity("intended_frequency"),"constructed":quantity("built_frequency"),"assigned":quantity("assigned_frequency"),
         "unassigned":quantity("unassigned_frequency"),"duration_minutes":quantity("assigned_duration"),"disciplines":disciplines,
         "load":load_values,"differences":differences,"notices":notices,
         "limitations":["Algunas correspondencias u objetivos no están disponibles."] if partial else [],
         "load_note":"La estimación procede del entrenamiento prescrito, no de actividad realizada. Conserva la incertidumbre del método."})
+    if legacy_load and legacy_load.quality != "MEDIUM":
+        result["week"]["load_note"] += " Calidad baja o insuficiente: la tolerancia del 15 % no certifica equivalencia ni sobrecarga fisiológica."
+    if legacy_load and legacy_load.within_tolerance is False:
+        result["week"]["limitations"].append("El volumen prescrito y el presupuesto histórico no coinciden según la estimación vigente. Las duraciones siguen las políticas de volumen e historial; la asignación de puntos no ajusta automáticamente esos minutos.")
+    if shadow is not None:
+        result["week"]["unassigned"]=evidence["weeks"][week_start.isoformat()]["unassigned"]
+        result["week"]["constructed"]=sum(r.workout.buildable for r in inventories[week_start].records)
     return result

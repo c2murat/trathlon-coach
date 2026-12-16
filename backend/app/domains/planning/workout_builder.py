@@ -466,7 +466,7 @@ def _quality_catalog_steps(context, session, config, total, progression):
     )
 
 
-def _swim_steps(context, session, config, total, progression):
+def _swim_steps(context, session, config, total, progression, fitting=None):
     family = _family(session.session_type)
     css = context.performance.swimming_css_seconds_per_100m
     pace = Decimal(str(css)) if _positive(css) else Decimal("125")
@@ -476,15 +476,29 @@ def _swim_steps(context, session, config, total, progression):
     recovery_target = _target_for_step(context, session, config, "recovery", "easy")
     cooldown_target = _target_for_step(context, session, config, "cooldown", "easy")
     easy = _target_for_step(context, session, config, "work", "easy")
+    def fitted_template():
+        # Reuse the existing short-template policy and the existing target.
+        # Never construct a negative leaf or extend the allocated duration to
+        # force a distance catalogue with a mandatory minimum repeat count.
+        steps, warnings, decisions = _quality_steps(total, main_target, session, config)
+        if fitting is not None:
+            fitting["warnings"] = warnings if any(w.code == WorkoutWarningCode.WORKOUT_TEMPLATE_MINIMUM_CONSTRAINT for w in warnings) else warnings + (WorkoutWarning(code=WorkoutWarningCode.WORKOUT_TEMPLATE_MINIMUM_CONSTRAINT),)
+            fitting["decisions"] = decisions
+        return steps
     warm_m = (200, 300, 400)[progression] if total >= 2400 else 200
     cool_m = 200
     warm_s = int(Decimal(warm_m) * pace * Decimal("1.20") / 100)
     cool_s = int(Decimal(cool_m) * pace * Decimal("1.20") / 100)
-    remaining = max(300, total - warm_s - cool_s)
+    actual_remaining = total - warm_s - cool_s
+    if actual_remaining < 300:
+        return fitted_template()
+    remaining = actual_remaining
     if session.session_type is SessionType.SWIM_TECHNIQUE:
         reps, meters, recovery = (4 + progression, 50, 20)
         work_s = max(20, int(Decimal(meters) * pace * Decimal("1.20") / 100))
         repeat_total = reps * (work_s + recovery)
+        if repeat_total > remaining:
+            return fitted_template()
         residual = max(1, remaining - repeat_total)
         drill_title, drill_note = SWIM_DRILLS[progression]
         return (
@@ -496,13 +510,17 @@ def _swim_steps(context, session, config, total, progression):
             _step("work", residual, easy, "Nado aeróbico relajado"),
             _distance_step("cooldown", cool_m, cool_s, cooldown_target),
         )
-    if session.session_type is SessionType.SWIM_AEROBIC and session.phase.value == "SPECIFIC":
+    if session.session_type is SessionType.SWIM_AEROBIC and session.phase.value == "SPECIFIC" and _positive(css):
         threshold_target = _target_for_step(context, session, config, "work", "threshold", effort_meters=100, repeat_count=4)
+        if threshold_target.mode != "percent_reference":
+            return fitted_template()
         meters = 100
         work_s = max(20, int(Decimal(meters) * pace * Decimal(str(threshold_target.minimum or 1)) / 100))
         recovery = 30
         repeats = max(2, min(4, remaining // (work_s + recovery)))
         residual = remaining - repeats * (work_s + recovery)
+        if residual <= 0:
+            return fitted_template()
         return (
             _distance_step("warmup", warm_m, warm_s, warmup_target),
             WorkoutNode(kind="repeat", repetitions=repeats, steps=[
@@ -520,6 +538,8 @@ def _swim_steps(context, session, config, total, progression):
     residual = remaining - reps * (work_s + recovery)
     if residual < 1:
         reps = max(2, reps - 1); residual = remaining - reps * (work_s + recovery)
+    if residual <= 0:
+        return fitted_template()
     main_target = _target_for_step(context, session, config, "work", family, effort_meters=meters, repeat_count=reps)
     return (
         _distance_step("warmup", warm_m, warm_s, warmup_target),
@@ -649,8 +669,9 @@ def build_structured_workout(context: PlanningContext, session: SessionPrescript
     family = _family(session.session_type)
     progression = _progression_level(context, session)
     if session.discipline == "swimming":
-        steps = _swim_steps(context, session, config, total, progression)
-        template_warnings = (); template_decisions = (WorkoutDecision(code=WorkoutDecisionCode.QUALITY_TEMPLATE if family in {"threshold", "interval"} else WorkoutDecisionCode.CONTINUOUS_TEMPLATE, context={"progression_level": progression}),)
+        fitting = {}
+        steps = _swim_steps(context, session, config, total, progression, fitting)
+        template_warnings = fitting.get("warnings", ()); template_decisions = fitting.get("decisions", (WorkoutDecision(code=WorkoutDecisionCode.QUALITY_TEMPLATE if family in {"threshold", "interval"} else WorkoutDecisionCode.CONTINUOUS_TEMPLATE, context={"progression_level": progression}),))
     elif session.discipline == "strength":
         steps = _strength_steps(context, session, config, total, progression)
         template_warnings = (); template_decisions = (WorkoutDecision(code=WorkoutDecisionCode.CONTINUOUS_TEMPLATE, context={"progression_level": progression}),)

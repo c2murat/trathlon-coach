@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from sqlalchemy import select
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import object_session, selectinload
 
 from app.db.models import AthleteAvailabilitySlot, AthletePlanningPreferenceVersion, AthleteProfile
 from app.domains.planning.contracts import AvailabilitySlot, PlanningPreferences
+from app.db.models import PlanningPreferenceFrequencies
+from app.application.planning_observation_storage import table_available
 
 
 class PlanningPreferencesError(ValueError):
@@ -12,6 +14,10 @@ class PlanningPreferencesError(ValueError):
 
 
 class PlanningPreferencesNotFoundError(PlanningPreferencesError):
+    pass
+
+
+class PlanningFrequencyStorageUnavailable(PlanningPreferencesError):
     pass
 
 
@@ -35,6 +41,8 @@ class PlanningPreferencesApplication:
         return row
 
     def replace(self, athlete_id, user_id, preferences: PlanningPreferences):
+        if preferences.discipline_sessions_per_week is not None and not table_available(self.session, PlanningPreferenceFrequencies):
+            raise PlanningFrequencyStorageUnavailable("planning_frequency_storage_unavailable")
         # PostgreSQL row locks serialize all preference writers for one athlete.
         # The semantic comparison must happen after acquiring that lock.
         if self.session.scalar(
@@ -72,11 +80,18 @@ class PlanningPreferencesApplication:
         )
         self.session.add(row)
         self.session.flush()
+        if preferences.discipline_sessions_per_week is not None:
+            self.session.add(PlanningPreferenceFrequencies(preference_version_id=row.id,
+                frequencies=preferences.discipline_sessions_per_week))
+            self.session.flush()
         return row
 
 
 def preferences_from_row(row: AthletePlanningPreferenceVersion) -> PlanningPreferences:
+    session = object_session(row)
+    frequencies = session.get(PlanningPreferenceFrequencies, row.id) if session is not None and table_available(session, PlanningPreferenceFrequencies) else None
     return PlanningPreferences(
+        discipline_sessions_per_week=frequencies.frequencies if frequencies else None,
         target_sessions_per_week=row.target_sessions_per_week,
         availability_slots=tuple(AvailabilitySlot(
             weekday=slot.weekday, available_minutes=slot.available_minutes,

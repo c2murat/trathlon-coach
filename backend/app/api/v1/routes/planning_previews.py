@@ -27,6 +27,7 @@ from app.db.models import PlannedTrainingSession, StructuredWorkout, TrainingPla
 from app.domains.planning.contracts import PlanningRequest
 from app.core.settings import Settings, get_settings
 from app.application.preview_evaluation import observe_preview
+from app.application.planning_observation_storage import preview_evidence
 from app.api.v1.schemas.preview_evaluation import PlanningEvaluationResponse
 import logging
 
@@ -162,7 +163,7 @@ def get_preview_evaluation(preview_id: UUID, week_start: date | None = None, ava
         artifact=app.artifact(row)
         if artifact.athlete_id!=current.athlete_id:
             raise PlanningPreviewAthleteMismatchError()
-        return observe_preview(artifact,week_start)
+        return observe_preview(artifact,week_start,evidence=preview_evidence(session,row.id))
     except PlanningPreviewAthleteMismatchError as error:
         _raise(error)
     except Exception as error:

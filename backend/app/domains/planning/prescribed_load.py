@@ -23,9 +23,9 @@ def rounded(value):
 
 class PrescribedLoadEstimate(FrozenModel):
     algorithm_version: str = VERSION
-    value: Decimal | None
-    minimum: Decimal | None
-    maximum: Decimal | None
+    value: Decimal | None = None
+    minimum: Decimal | None = None
+    maximum: Decimal | None = None
     known_subtotal: Decimal
     method: str = "EXISTING_METHODS_LOAD_INTERVAL_MIDPOINT"
     methods: tuple[str, ...]
@@ -41,23 +41,23 @@ class SessionLoadDiagnostic(FrozenModel):
     date: date
     sport: str
     session_type: str
-    allocated_load: Decimal | None
+    allocated_load: Decimal | None = None
     prescribed_load_estimate: PrescribedLoadEstimate
 
 
 class WeeklyLoadReconciliation(FrozenModel):
     week_start: date
-    weekly_load_budget: Decimal | None
-    allocated_total: Decimal | None
-    prescribed_estimated_total: Decimal | None
-    prescribed_estimate_minimum: Decimal | None
-    prescribed_estimate_maximum: Decimal | None
+    weekly_load_budget: Decimal | None = None
+    allocated_total: Decimal | None = None
+    prescribed_estimated_total: Decimal | None = None
+    prescribed_estimate_minimum: Decimal | None = None
+    prescribed_estimate_maximum: Decimal | None = None
     known_subtotal: Decimal
-    variance: Decimal | None
-    absolute_variance: Decimal | None
-    variance_percent: Decimal | None
+    variance: Decimal | None = None
+    absolute_variance: Decimal | None = None
+    variance_percent: Decimal | None = None
     tolerance: Decimal
-    within_tolerance: bool | None
+    within_tolerance: bool | None = None
     status: str
     coverage: str
     quality: str

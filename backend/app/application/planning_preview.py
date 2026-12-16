@@ -34,6 +34,20 @@ from app.domains.planning.calendar_search_diagnostics import capture_calendar_se
 logger = logging.getLogger(__name__)
 
 
+def refresh_generated_preview_warnings(plan, context, config):
+    """Normalize legacy date diagnostics on NEW previews, never stored rows.
+
+    Explicit intent already applies this same policy on final dates. Reuse it
+    for the legacy application route without changing the historical kernel.
+    """
+    if context.preferences.target_sessions_per_week is not None:
+        return plan
+    from app.domains.planning.weekly_distribution import refresh_explicit_date_warnings
+    weeks = tuple(refresh_explicit_date_warnings(w, context, config) for w in plan.weeks)
+    warnings = {(w.code, str(w.context)):w for week in weeks for w in week.warnings}
+    return plan.model_copy(update={"weeks":weeks,"warnings":tuple(sorted(warnings.values(),key=lambda w:(w.code,str(w.context))))})
+
+
 class PlanningPreviewError(ValueError):
     code = "planning_preview_error"
 
@@ -119,12 +133,15 @@ class PlanningPreviewApplication:
 
             with capture_calendar_search(boundary_context="GENERATED_CALENDAR_SNAPSHOT") as calendar_diagnostics:
                 current_plan, current_shadow, current_structure = build_session_plan_with_intent(current_context, current_season, current_budgets, SessionPlanningConfig(version=SESSION_PLANNING_VERSION, algorithm_version=SESSION_PLANNING_VERSION), workout_observer=prepare, coherent_volume=True)
+            current_plan = refresh_generated_preview_warnings(current_plan, current_context,
+                SessionPlanningConfig(version=SESSION_PLANNING_VERSION, algorithm_version=SESSION_PLANNING_VERSION))
             current_prescriptions = tuple(item for week in current_plan.weeks for item in week.sessions)
             if current_structure is not None:
                 current_drafts = content.finish(current_plan, current_structure)
                 current_structure = content.annotate(current_structure)
             else:
                 current_drafts = tuple(build_structured_workout(current_context, item, workout_config) for item in current_prescriptions)
+            self._intent_drafts = content.drafts if current_structure is not None else None
             return current_season, current_budgets, current_plan, current_prescriptions, current_drafts, current_shadow, current_structure, volume, tuple(calendar_diagnostics)
 
         season, budgets, session_plan, prescriptions, drafts, shadow, structure, volume, calendar_diagnostics = planning_outputs(context)
@@ -171,6 +188,20 @@ class PlanningPreviewApplication:
             configuration_version=artifact.configuration_version,
         )
         self.session.add(row)
+        self.session.flush()
+        # Optional evidence never changes the artifact or acceptance, and older
+        # installations remain usable until the additive migration is applied.
+        from app.application.planning_observation_storage import table_available
+        from app.application.preview_evaluation import capture_preview_evidence
+        from app.db.models import PlanningPreviewEvidence
+        if table_available(self.session, PlanningPreviewEvidence):
+            try:
+                with self.session.begin_nested():
+                    payload = capture_preview_evidence(artifact, shadow, self._intent_drafts)
+                    self.session.add(PlanningPreviewEvidence(preview_id=row.id,payload=payload))
+                    self.session.flush()
+            except Exception as error:
+                logger.warning("preview_evidence_capture_failed type=%s",type(error).__name__)
         self.session.commit()
         self.session.refresh(row)
         return row

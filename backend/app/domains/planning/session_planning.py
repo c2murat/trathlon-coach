@@ -342,6 +342,32 @@ def _explicit_frequency(context, budget, config, shadow_trace=None, *, constrain
     _shadow_reason(shadow_trace, "STRENGTH_PREFERENCE_WITH_PHASE_HORIZON_CAPACITY", "session_planning._explicit_frequency",
                    sport="strength", requested=prefs.strength_sessions_per_week, phase_horizon_strength=strength, sessions=counts["strength"])
     ranked = sorted(active, key=lambda d: (-(d.target_share or 0), d.discipline))
+    if prefs.discipline_sessions_per_week is not None:
+        requested = prefs.discipline_sessions_per_week
+        active_names = {d.discipline for d in ranked}
+        if (any(n and sport not in active_names | {"strength"} for sport, n in requested.items())
+                or any(requested.get(sport, 0) < 1 for sport in active_names)
+                or (requested.get("strength", 0) and not any(d.discipline == "strength" for d in budget.disciplines))):
+            error = FrequencyIntentError("Las frecuencias personalizadas no son compatibles con las disciplinas del objetivo.")
+            error.code = "discipline_frequency_goal_mismatch"
+            raise error
+        # Habitual composition, with the existing horizon/strength phase rules.
+        # Largest remainder prorates the requested counts, not load or physiology.
+        remaining = total - counts["strength"]
+        weight = sum(requested.get(s, 0) for s in active_names)
+        quotas = {s: Decimal(remaining) * requested[s] / weight for s in active_names} if weight else {}
+        for sport, quota in quotas.items():
+            counts[sport] = int(quota)
+        for sport in sorted(quotas, key=lambda s: (-(quotas[s] - int(quotas[s])), s))[:total - sum(counts.values())]:
+            counts[sport] += 1
+        _shadow_reason(shadow_trace, "CUSTOM_HABITUAL_FREQUENCIES", "PlanningPreferences.discipline_sessions_per_week",
+                       requested_total=prefs.target_sessions_per_week, horizon_total=desired,
+                       phase=budget.dominant_phase.value, strength=counts["strength"])
+        for sport in sorted(active_names | {"strength"}):
+            _shadow_reason(shadow_trace, "CUSTOM_FREQUENCY_RESOLUTION", "session_planning._explicit_frequency",
+                           sport=sport, requested=requested.get(sport, 0), resolved=counts.get(sport, 0),
+                           horizon_days=budget.available_days_in_horizon, phase=budget.dominant_phase.value)
+        return counts
     for d in ranked:
         if sum(counts.values()) < total:
             counts[d.discipline] += 1

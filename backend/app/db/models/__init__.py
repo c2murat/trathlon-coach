@@ -42,3 +42,5 @@ from app.db.models.planning import CompetitionGoal, CompetitionGoalSegment, Trai
 __all__ += ["CompetitionGoal", "CompetitionGoalSegment", "TrainingPlan", "TrainingPlanGoal", "PlannedTrainingSession", "PlannedSessionActivityLink", "PlannedSessionScheduleChange", "PlannedSessionManualStrengthLink", "StructuredWorkout", "TrainingPlanPreview"]
 from app.db.models.planning_preferences import AthleteAvailabilitySlot, AthletePlanningPreferenceVersion
 __all__ += ["AthleteAvailabilitySlot", "AthletePlanningPreferenceVersion"]
+from app.db.models.planning_observation import PlanningPreferenceFrequencies, PlanningPreviewEvidence
+__all__ += ["PlanningPreferenceFrequencies", "PlanningPreviewEvidence"]

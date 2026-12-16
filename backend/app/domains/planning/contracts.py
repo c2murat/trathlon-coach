@@ -5,7 +5,7 @@ import json
 from datetime import date, datetime, time
 from decimal import Decimal
 from enum import Enum
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -43,6 +43,7 @@ class AvailabilitySlot(FrozenModel):
 
 class PlanningPreferences(FrozenModel):
     target_sessions_per_week: int | None = Field(default=None, ge=1, le=28)
+    discipline_sessions_per_week: dict[Literal["running", "cycling", "swimming", "strength"], Annotated[int, Field(strict=True, ge=0, le=28)]] | None = None
     availability_slots: tuple[AvailabilitySlot, ...] = ()
     max_sessions_per_day: int = Field(ge=0, le=4)
     max_sessions_per_week: int = Field(ge=0, le=28)
@@ -53,6 +54,12 @@ class PlanningPreferences(FrozenModel):
 
     @model_validator(mode="after")
     def validate_days(self):
+        if self.discipline_sessions_per_week is not None:
+            frequencies = self.discipline_sessions_per_week
+            if not frequencies or sum(frequencies.values()) != self.target_sessions_per_week:
+                raise ValueError("discipline frequencies must sum to target_sessions_per_week")
+            if frequencies.get("strength", 0) != self.strength_sessions_per_week:
+                raise ValueError("discipline strength frequency must match strength_sessions_per_week")
         if self.target_sessions_per_week is not None and self.target_sessions_per_week > self.max_sessions_per_week:
             raise ValueError("target_sessions_per_week exceeds max_sessions_per_week")
         weekdays = tuple(slot.weekday for slot in self.availability_slots)
@@ -409,7 +416,7 @@ def _canonical_value(value: Any) -> Any:
     if isinstance(value, dict):
         # Preserve hashes of stored C.4 artifacts that predate this optional field.
         return {str(key): _canonical_value(item) for key, item in sorted(value.items(), key=lambda pair: str(pair[0]))
-                if not (key in {"numeric_policy_version", "prescription_level_transition", "target_sessions_per_week", "frequency_decision"} and item is None)}
+                if not (key in {"numeric_policy_version", "prescription_level_transition", "target_sessions_per_week", "discipline_sessions_per_week", "frequency_decision"} and item is None)}
     if isinstance(value, (tuple, list)):
         return [_canonical_value(item) for item in value]
     if isinstance(value, Enum):

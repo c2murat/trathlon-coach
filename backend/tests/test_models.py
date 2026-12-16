@@ -150,6 +150,7 @@ def test_model_creation_and_utc_timestamps(session: Session) -> None:
     expected_tables.add("planned_session_activity_links")
     expected_tables.add("planned_session_schedule_changes")
     expected_tables.add("planned_session_manual_strength_links")
+    expected_tables.update({"planning_preference_frequencies", "planning_preview_evidence"})
     assert set(Base.metadata.tables) == expected_tables
     assert activity.start_at.utcoffset() == timedelta(0)
     assert all(

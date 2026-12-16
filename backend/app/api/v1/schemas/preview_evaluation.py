@@ -27,6 +27,10 @@ class EvaluationLoad(BaseModel):
     budget: Number
     assigned: Number
     estimated: Number
+    quality: str | None = None
+    coverage: str | None = None
+    methods: list[str] = []
+    unit: str = "puntos de carga"
 
 
 class EvaluationDifference(BaseModel):
@@ -45,6 +49,9 @@ class EvaluationNotice(BaseModel):
 class EvaluationWeek(BaseModel):
     start: str
     end: str
+    phase: str | None = None
+    habitual_sessions: int | None = None
+    horizon_days: int | None = None
     planned: Number
     constructed: Number
     assigned: Number
