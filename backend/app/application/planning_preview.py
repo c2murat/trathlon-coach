@@ -8,6 +8,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.application.planning_context import PlanningContextAssembler
+from app.core.settings import get_settings
+from app.domains.planning.hybrid_volume import HybridVolumeConfig, summarize_history
 from app.application.execution_proposals import ExecutionAdaptationProposalAssembler
 from app.db.models import (
     AthleteProfile,
@@ -108,13 +110,19 @@ class PlanningPreviewApplication:
         self.strength_timing_shadow_report = None
         self.strength_temporal_policy_report = None
         self.calendar_search_report = None
+        config = SessionPlanningConfig(version=SESSION_PLANNING_VERSION, algorithm_version=SESSION_PLANNING_VERSION)
+        history = []
+        hybrid = get_settings().hybrid_volume_enabled
         context = PlanningContextAssembler(
             self.session,
             training_load_algorithm_version="0.7b.1",
             load_aggregation_algorithm_version="0.7c.1",
             manual_strength_algorithm_version="0.7e.1",
             training_status_algorithm_version="0.7f.1",
-        ).assemble(request, include_capability=True)
+        ).assemble(request, include_capability=True, **({"history_observer": history.extend} if hybrid else {}))
+        if hybrid and context.preferences.target_sessions_per_week is not None:
+            config = HybridVolumeConfig(**config.model_dump(), athlete_id=request.athlete_id,
+                as_of=request.planning_date, profiles=summarize_history(history, request.planning_date))
         proposals = ExecutionAdaptationProposalAssembler(self.session).assemble(
             athlete_profile_id=request.athlete_id,
             as_of_date=request.planning_date,
@@ -134,7 +142,7 @@ class PlanningPreviewApplication:
                 content.prepare(intent, prescriptions)
 
             with capture_calendar_search(boundary_context="GENERATED_CALENDAR_SNAPSHOT") as calendar_diagnostics:
-                current_plan, current_shadow, current_structure = build_session_plan_with_intent(current_context, current_season, current_budgets, SessionPlanningConfig(version=SESSION_PLANNING_VERSION, algorithm_version=SESSION_PLANNING_VERSION), workout_observer=prepare, coherent_volume=True)
+                current_plan, current_shadow, current_structure = build_session_plan_with_intent(current_context, current_season, current_budgets, config, workout_observer=prepare, coherent_volume=True)
             current_plan = refresh_generated_preview_warnings(current_plan, current_context,
                 SessionPlanningConfig(version=SESSION_PLANNING_VERSION, algorithm_version=SESSION_PLANNING_VERSION))
             current_prescriptions = tuple(item for week in current_plan.weeks for item in week.sessions)

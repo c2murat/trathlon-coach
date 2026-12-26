@@ -1,7 +1,7 @@
 import {useEffect,useRef,useState} from "react";
 import type {ApiClient} from "../../services/apiClient";
 import {dateLabel} from "./competitionLabels";
-import {sportLabel} from "./planningFormat";
+import {sessionLabel,sportLabel} from "./planningFormat";
 import "./planningEvaluation.css";
 
 import type {PreviewEvaluation,Value} from "../../types/previewEvaluation";
@@ -41,6 +41,13 @@ export function PlanningEvaluationPanel({client,previewId,fingerprint,athleteId}
  <ul>{week.differences.map(d=><li key={d.name}>{differences[d.name]??"Diferencia de planificación"}: {d.value===null?"No evaluable":number(d.value)}</li>)}</ul>
  {week.notices.length>0&&<div className="evaluation-observations" aria-label="Observaciones de planificación"><h3>Observaciones</h3>{week.notices.map(n=><p key={`${n.code}:${n.text}`}><strong>{n.category==="backed_constraint"?"Restricción respaldada":n.category==="planning_difference"?"Diferencia de planificación":"Información"}:</strong> {n.text}</p>)}</div>}
  <div className="evaluation-limitations"><h3>Limitaciones de información</h3>{week.limitations.map(text=><p key={text}>{text}</p>)}<p>— significa información no disponible o sin objetivo comparable; no equivale a cero. Las cantidades semanales se refieren solo a la semana seleccionada.</p></div>
+ {Boolean(week.duration_decisions?.length)&&<details>
+  <summary>Por qué se proponen estas duraciones</summary>
+  <p>Objetivos antes de distribuir las sesiones. El historial describe tiempo observado y no garantiza capacidad ni intensidad.</p>
+  <ol>{week.duration_decisions?.map((decision,index)=><li key={index}>
+   <strong>{sessionLabel(decision.role)}</strong> {decision.explanation}
+  </li>)}</ol>
+ </details>}
  </article>}
  </section>;
 }

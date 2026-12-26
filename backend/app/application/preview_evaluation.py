@@ -97,6 +97,39 @@ def decode_preview_evidence(artifact, payload):
     return shadow, inventories
 
 
+def duration_decisions(intent):
+    """Render captured decisions only. Never infer history from the final workout."""
+    messages = {
+        "SPARSE": "Sin continuidad reciente suficiente. Se conserva la regla anterior.",
+        "PROTECTED": "Semana parcial, fase protegida o moderación de carga. Se conserva la regla de fase.",
+        "ROLE": "Se conserva la duración del trabajo de calidad, técnica o recuperación.",
+        "DELOAD": "En descarga se conserva la duración habitual más corta.",
+        "FREQUENCY": "La frecuencia supera la habitual. No se amplía la sesión ni se fuerza un recorte para encajarla.",
+        "CONTINUITY": "El historial es inferior al largo anterior. Se conserva la propuesta previa para revisión.",
+        "HISTORY_GAP": "El margen disponible no respalda más minutos. Revisa la diferencia con el historial.",
+        "LONG": "Limitan el largo habitual, la fase, la progresión previa y el máximo de seguridad.",
+        "ORDINARY": "Se reparte el volumen disponible tras reservar los demás roles.",
+        "BOUND": "El reparto semanal o la disponibilidad limitan la duración.",
+        "BUDGET": "El presupuesto no permite ampliar la duración. También se respeta el tiempo disponible.",
+        "CONFLICT": "No hay margen suficiente para el mínimo. Se mantiene la propuesta previa para revisión.",
+    }
+    for session in intent.session_intents:
+        for decision in session.progression.decisions:
+            if decision.code != "HYBRID_VOLUME_V1":
+                continue
+            data = {v.name: v.value for v in decision.inputs}
+            text = (f"Referencia de esta semana {data['reference']} min → objetivo {data['minutes']} min. "
+                    f"{messages[data['basis']]} Historial de 28 días, {data['active']} semanas con actividad.")
+            if data["basis"] != "SPARSE":
+                text += (f" Mediana semanal inferior de {data['weekly']} min en {data['frequency']} sesiones. "
+                         f"Largo habitual de {data['long']} min.")
+                if data["regular"] is not None:
+                    text += f" Sesiones complementarias de {data['regular']} min."
+            if data["conflict"]:
+                text += " La frecuencia o los mínimos superan lo observado."
+            yield {"role": session.role, "explanation": text}
+
+
 def observe_preview(artifact, week_start: date | None = None, *, evidence=None):
     shadow, inventories = decode_preview_evidence(artifact,evidence)
     weeks=artifact.session_plan.weeks
@@ -165,6 +198,8 @@ def observe_preview(artifact, week_start: date | None = None, *, evidence=None):
         "load":load_values,"differences":differences,"notices":notices,
         "limitations":["Algunas correspondencias u objetivos no están disponibles."] if partial else [],
         "load_note":"La estimación procede del entrenamiento prescrito, no de actividad realizada. Conserva la incertidumbre del método."})
+    if intent and (decisions := list(duration_decisions(intent))):
+        result["week"]["duration_decisions"] = decisions
     if legacy_load and legacy_load.quality != "MEDIUM":
         result["week"]["load_note"] += " Calidad baja o insuficiente: la tolerancia del 15 % no certifica equivalencia ni sobrecarga fisiológica."
     if legacy_load and legacy_load.within_tolerance is False:

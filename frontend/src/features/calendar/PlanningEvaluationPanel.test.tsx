@@ -13,6 +13,15 @@ const clientWith=(...values:PreviewEvaluation[])=>({planningPreviewEvaluation:vi
 function show(client:ApiClient){return render(<PlanningEvaluationPanel client={client} previewId="p" fingerprint="fp" athleteId="a"/>)}
 
 describe("optional preview observation",()=>{
+ it("shows recorded duration decisions for the selected week",async()=>{
+  show(clientWith(available,summary,{...weekly,week:{...weekly.week!,duration_decisions:[
+   {role:"RUN_EASY",explanation:"Referencia de esta semana 45 min → objetivo 52 min."}
+  ]}}));
+  await userEvent.click(await screen.findByRole("button",{name:"Ver evaluación del plan"}));
+  await userEvent.click(await screen.findByRole("button",{name:"Consultar semana"}));
+  await userEvent.click(await screen.findByText("Por qué se proponen estas duraciones"));
+  expect(screen.getByText(/objetivo 52 min/)).toBeVisible();
+ });
  it("explains the existing discipline methods without treating points as physiological equivalence",async()=>{const c=clientWith(available,summary,{...weekly,week:{...weekly.week!,load:{...weekly.week!.load,methods:["cycling_power","strength_rpe"]}}});show(c);await userEvent.click(await screen.findByRole("button",{name:"Ver evaluación del plan"}));await userEvent.click(await screen.findByRole("button",{name:"Consultar semana"}));await userEvent.click(await screen.findByText("Cómo se calcula esta estimación"));expect(screen.getByText("Ciclismo: potencia")).toBeVisible();expect(screen.getByText(/no garantizan equivalencia fisiológica/)).toBeVisible()});
  it("is absent when disabled and only asks for availability",async()=>{const c=clientWith({...available,status:"DISABLED"});show(c);await waitFor(()=>expect(c.planningPreviewEvaluation).toHaveBeenCalledWith("p",undefined,true));expect(screen.queryByRole("heading",{name:"Evaluación del plan"})).not.toBeInTheDocument()});
  it("loads plan summary only when requested",async()=>{const c=clientWith(available,summary);show(c);await userEvent.click(await screen.findByRole("button",{name:"Ver evaluación del plan"}));expect((await screen.findAllByText("12"))[0]).toBeVisible();expect(screen.getByText(/Evaluación parcial/)).toBeVisible();expect(c.planningPreviewEvaluation).toHaveBeenCalledTimes(2)});

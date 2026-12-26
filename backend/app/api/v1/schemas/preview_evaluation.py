@@ -46,7 +46,13 @@ class EvaluationNotice(BaseModel):
     severity: str | None
 
 
+class DurationDecision(BaseModel):
+    role: str
+    explanation: str
+
+
 class EvaluationWeek(BaseModel):
+    duration_decisions: list[DurationDecision] = []
     start: str
     end: str
     phase: str | None = None

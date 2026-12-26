@@ -69,9 +69,10 @@ class PlanningPreferencesUnavailableError(PlanningContextError):
 
 
 class _ObservedSession:
-    __slots__ = ("id", "local_date", "sport", "duration", "distance", "load")
+    __slots__ = ("id", "local_date", "sport", "duration", "distance", "load", "commute")
 
-    def __init__(self, identifier, local_date, sport, duration, distance, load):
+    def __init__(self, identifier, local_date, sport, duration, distance, load, commute=False):
+        self.commute = commute
         self.id = identifier
         self.local_date = local_date
         self.sport = sport
@@ -98,7 +99,8 @@ class PlanningContextAssembler:
         self.strength_version = manual_strength_algorithm_version
         self.status_version = training_status_algorithm_version
 
-    def assemble(self, request: PlanningRequest, *, include_capability: bool = False) -> PlanningContext:
+    def assemble(self, request: PlanningRequest, *, include_capability: bool = False,
+                 history_observer=None) -> PlanningContext:
         if request.mode.value != "INITIAL_PLAN":
             raise PlanningContextError("REPLAN_FROM_DATE is not executable in 0.8F.2")
         athlete = self.session.get(AthleteProfile, request.athlete_id)
@@ -129,6 +131,8 @@ class PlanningContextAssembler:
         sessions = self._sessions(
             request.athlete_id, zone, start_utc, cutoff_exclusive_utc
         )
+        if history_observer is not None:
+            history_observer(sessions)
         daily_loads = self._daily_loads(
             request.athlete_id, observation_start, cutoff_date, request.timezone_name
         )
@@ -387,6 +391,7 @@ class PlanningContextAssembler:
                 activity.moving_time_s if activity.moving_time_s is not None else activity.elapsed_time_s,
                 Decimal(str(activity.distance_m)) if activity.distance_m is not None else None,
                 Decimal(str(load.load_value)) if load is not None and load.load_value is not None else None,
+                commute=activity.commute,
             )
             for activity, load in activity_rows
             if activity.sport in {"running", "cycling", "swimming", "strength"}

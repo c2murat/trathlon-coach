@@ -382,6 +382,9 @@ def create_weekly_planning_intent(context, budget, baseline, config, previous_lo
     })
     if coherent_volume:
         from app.domains.planning.volume_intent import activate_endurance_volume
+        from app.domains.planning.hybrid_volume import HybridVolumeConfig, individualize
+        if isinstance(config, HybridVolumeConfig):
+            intent = individualize(context, budget, intent, config, previous_long)
         intent = activate_endurance_volume(context, intent, config)
     return intent.validate_structure()
 
@@ -462,7 +465,9 @@ def compare_weekly_intent(intent: WeeklyPlanningIntent, week) -> WeeklyIntentCom
         observations.append(ActualSessionObservation(intent_id=desired.intent_id, sport=actual.discipline,
             role=actual.session_type.value, date=actual.date, target_duration_minutes=actual.target_duration_minutes,
             allocated_load=actual.target_load, key_session=actual.key_session))
-        if actual.target_duration_minutes != desired.target_duration_minutes or desired.progression.final_legacy_minutes != desired.target_duration_minutes:
+        captured = next((v.value for d in desired.progression.decisions if d.code == "HYBRID_VOLUME_V1"
+                         for v in d.inputs if v.name == "minutes"), desired.progression.final_legacy_minutes)
+        if actual.target_duration_minutes != desired.target_duration_minutes or captured != desired.target_duration_minutes:
             issue("UNEXPLAINED_DURATION", "MISMATCH", "FINAL_DURATION_DIFFERS_FROM_CAPTURED_LEGACY_RULE", desired,
                   expected=desired.target_duration_minutes, actual=actual.target_duration_minutes)
             generation_matches = False
