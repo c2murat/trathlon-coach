@@ -112,17 +112,24 @@ class PlanningPreviewApplication:
         self.calendar_search_report = None
         config = SessionPlanningConfig(version=SESSION_PLANNING_VERSION, algorithm_version=SESSION_PLANNING_VERSION)
         history = []
-        hybrid = get_settings().hybrid_volume_enabled
+        settings = get_settings()
+        hybrid = settings.hybrid_volume_enabled
+        options = {"history_observer": history.extend} if hybrid else {}
+        if hybrid and settings.hybrid_volume_policy == "multi":
+            options["extended_history"] = True
         context = PlanningContextAssembler(
             self.session,
             training_load_algorithm_version="0.7b.1",
             load_aggregation_algorithm_version="0.7c.1",
             manual_strength_algorithm_version="0.7e.1",
             training_status_algorithm_version="0.7f.1",
-        ).assemble(request, include_capability=True, **({"history_observer": history.extend} if hybrid else {}))
+        ).assemble(request, include_capability=True, **options)
         if hybrid and context.preferences.target_sessions_per_week is not None:
             config = HybridVolumeConfig(**config.model_dump(), athlete_id=request.athlete_id,
                 as_of=request.planning_date, profiles=summarize_history(history, request.planning_date))
+            if settings.hybrid_volume_policy == "multi":
+                from app.domains.planning.multi_volume import with_horizons
+                config = with_horizons(config, history)
         proposals = ExecutionAdaptationProposalAssembler(self.session).assemble(
             athlete_profile_id=request.athlete_id,
             as_of_date=request.planning_date,

@@ -1038,6 +1038,7 @@ def build_session_plan(context: PlanningContext, season: SeasonStructure, budget
     structures = {}
     owns_structure = structural_intent and context.preferences.target_sessions_per_week is not None
     quality_exposure = dict(historical_exposure); quality_debt = {}
+    completed_blocks = 0
     for budget in budgets.budgets:
         quality_trace = []
         competitions = _competition_sessions(context, season, budget, config)
@@ -1046,7 +1047,10 @@ def build_session_plan(context: PlanningContext, season: SeasonStructure, budget
             intent = create_weekly_planning_intent(
                 context, budget, budgets.baseline, config, previous_long, previous_long_dates,
                 quality_exposure, quality_debt, quality_trace, historical_exposure, coherent_volume=coherent_volume,
+                completed_blocks=completed_blocks,
             )
+            if any(a.code == "DELOAD" for a in budget.adjustments):
+                completed_blocks += 1
             needs = needs_from_intent(intent)
             if intent_observer is not None:
                 intent_observer(intent)

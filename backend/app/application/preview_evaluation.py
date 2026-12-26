@@ -97,6 +97,50 @@ def decode_preview_evidence(artifact, payload):
     return shadow, inventories
 
 
+def _multi_explanation(data, first):
+    parts = []
+    if first:
+        recent = (f"{data['weekly']} min semanales, {data['frequency']} sesiones y largo de {data['long']} min"
+                  if data["weekly"] is not None else "sin semanas observadas")
+        parts.append(f"28 días · {data['active']}/4 semanas con actividad. Medianas por separado: {recent}.")
+        parts.append(f"Semanas con al menos {data['requested']} sesiones: {data['matches90']} en 90 días, "
+                     f"{data['matches180']} en el tramo anterior hasta 180 y {data['matches365']} hasta 365.")
+        if data["medium"] is not None:
+            parts.append(f"En las comparables de 90 días, mediana de {data['medium']} min.")
+        if data["actual_count"] < data["requested"]:
+            parts.append("Se reserva el tiempo de las sesiones omitidas por fase o calendario.")
+        if not data["reliable"]:
+            parts.append("Sin continuidad reciente suficiente. La experiencia anterior no acredita capacidad actual.")
+        else:
+            parts.append(f"Bloque {data['block']} · referencia semanal de {data['allowance']} min.")
+            if data["conflict"]:
+                parts.append(f"Conflicto: la frecuencia habitual de {data['requested']} sesiones de al menos {data['minimum']} min supera esa referencia.")
+            elif data["supported"] is None:
+                parts.append("Faltan semanas comparables para progresar entre bloques.")
+            elif data["allowance"] > data["weekly"]:
+                parts.append(f"Progresión limitada por la referencia de {data['supported']} min. No implica adaptación comprobada.")
+            else:
+                parts.append("Se mantiene el punto de partida sin añadir minutos por frecuencia.")
+    if first:
+        if data["deload"]:
+            parts.append("Descarga. Se conserva la reducción del largo sin transferir sus minutos.")
+        elif data["protected"]:
+            parts.append("Semana con restricciones de fase, disponibilidad o recuperación.")
+    previous = data["previous"]
+    if previous is not None:
+        action = "Progresa" if data["minutes"] > previous else "Disminuye" if data["minutes"] < previous else "Se mantiene"
+        parts.append(f"{action} respecto al largo anterior de {previous} min.")
+        if data["reliable"]:
+            parts.append(f"Límite histórico del largo de {data['long_limit']} min antes de reservar los complementos.")
+    if data["minutes"] < data["reference"]:
+        parts.append("Reducción por reparto del volumen observado.")
+    elif data["minutes"] > data["reference"]:
+        parts.append("Ampliación respaldada por duración y frecuencia recientes.")
+    else:
+        parts.append("Se conserva la duración del rol.")
+    return f"{data['reference']} → {data['minutes']} min. " + " ".join(parts)
+
+
 def duration_decisions(intent):
     """Render captured decisions only. Never infer history from the final workout."""
     messages = {
@@ -113,8 +157,14 @@ def duration_decisions(intent):
         "BUDGET": "El presupuesto no permite ampliar la duración. También se respeta el tiempo disponible.",
         "CONFLICT": "No hay margen suficiente para el mínimo. Se mantiene la propuesta previa para revisión.",
     }
+    seen = set()
     for session in intent.session_intents:
         for decision in session.progression.decisions:
+            if decision.code == "HYBRID_VOLUME_V2":
+                data = {v.name: v.value for v in decision.inputs}
+                yield {"role": session.role, "explanation": _multi_explanation(data, session.sport not in seen)}
+                seen.add(session.sport)
+                continue
             if decision.code != "HYBRID_VOLUME_V1":
                 continue
             data = {v.name: v.value for v in decision.inputs}

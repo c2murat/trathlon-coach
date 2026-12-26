@@ -100,7 +100,7 @@ class PlanningContextAssembler:
         self.status_version = training_status_algorithm_version
 
     def assemble(self, request: PlanningRequest, *, include_capability: bool = False,
-                 history_observer=None) -> PlanningContext:
+                 history_observer=None, extended_history=False) -> PlanningContext:
         if request.mode.value != "INITIAL_PLAN":
             raise PlanningContextError("REPLAN_FROM_DATE is not executable in 0.8F.2")
         athlete = self.session.get(AthleteProfile, request.athlete_id)
@@ -128,11 +128,13 @@ class PlanningContextAssembler:
         else:
             preferences = request.preferences
         performance = self._performance(request.athlete_id, performance_exclusive_utc)
-        sessions = self._sessions(
-            request.athlete_id, zone, start_utc, cutoff_exclusive_utc
-        )
+        if extended_history and history_observer is not None:
+            start_utc = datetime.combine(cutoff_date - timedelta(days=364), time.min, zone).astimezone(timezone.utc)
+        sessions = self._sessions(request.athlete_id, zone, start_utc, cutoff_exclusive_utc)
         if history_observer is not None:
             history_observer(sessions)
+        if extended_history:
+            sessions = tuple(row for row in sessions if row.local_date >= observation_start)
         daily_loads = self._daily_loads(
             request.athlete_id, observation_start, cutoff_date, request.timezone_name
         )

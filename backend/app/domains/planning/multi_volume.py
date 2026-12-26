@@ -1,0 +1,160 @@
+"""V2 of the optional volume policy. All inputs are scoped to one planning request."""
+from statistics import median_low
+
+from .contracts import FrozenModel
+from .hybrid_volume import HybridVolumeConfig, individualize
+from .weekly_intent import reason
+
+
+class WeekSample(FrozenModel):
+    age: int
+    minutes: int
+    longest: int
+    frequency: int
+
+
+class Horizon(FrozenModel):
+    sport: str
+    weeks: tuple[WeekSample, ...]
+
+
+class MultiVolumeConfig(HybridVolumeConfig):
+    horizons: tuple[Horizon, ...]
+
+
+def with_horizons(config, rows):
+    """Keep complete seven-day buckets anchored to the day before planning.
+
+    The oldest partial bucket in each window is excluded from weekly comparisons.
+    No synthetic zero for a bucket with no usable records.
+    """
+    horizons = []
+    for profile in config.profiles:
+        buckets = {}
+        for r in rows:
+            age = (config.as_of - r.local_date).days
+            if (r.sport == profile.sport and 1 <= age <= 365 and not r.commute
+                    and r.duration and r.duration >= 60 and r.distance and r.distance > 0):
+                end = ((age - 1) // 7 + 1) * 7
+                if end <= 365:
+                    buckets.setdefault(end, []).append(int(r.duration // 60))
+        horizons.append(Horizon(sport=profile.sport, weeks=tuple(
+            WeekSample(age=end, minutes=sum(values), longest=max(values), frequency=len(values))
+            for end, values in sorted(buckets.items()))))
+    return MultiVolumeConfig(**config.model_dump(), horizons=tuple(horizons))
+
+
+def _median(weeks, field):
+    return median_low(getattr(w, field) for w in weeks) if weeks else None
+
+
+def _evidence(horizon, count):
+    weeks = horizon.weeks
+    recent = [w for w in weeks if w.age <= 28]
+    matched = [w for w in weeks if w.frequency >= count]
+    medium = [w for w in matched if w.age <= 90]
+    prior = [w for w in matched if 90 < w.age <= 180]
+    older = [w for w in matched if w.age > 180]
+    # Two recent examples require independent replication in both older bands.
+    # Never pool overlapping windows or progress on distant experience alone.
+    support = []
+    if len(medium) >= 3:
+        support = [medium]
+        if len(prior) >= 3:
+            support.append(prior)
+    elif len(medium) >= 2 and len(prior) >= 3 and len(older) >= 3:
+        # A year-old duration is not a present-day target or ceiling. Only
+        # corroborate the occurrence of this frequency in a separate band.
+        support = [medium, prior]
+    return dict(
+        active=len(recent), recent=any(w.age == 7 for w in recent),
+        weekly=_median(recent, "minutes"), frequency=_median(recent, "frequency"),
+        long=_median(recent, "longest"), requested=count,
+        matches90=len(medium), matches180=len(prior), matches365=len(older),
+        medium=_median(medium, "minutes"), prior=_median(prior, "minutes"),
+        older=_median(older, "minutes"),
+        supported=min((_median(group, "minutes") for group in support), default=None),
+        supported_long=min((_median(group, "longest") for group in support), default=None))
+
+
+def _split(sessions, allowance, long_limit, floor, habitual):
+    """Reserve each minimum, then the long, then share remaining time across roles."""
+    long = next((i for i, s in enumerate(sessions) if s.role.endswith("_LONG")), None)
+    missing = max(0, habitual - len(sessions))
+    remaining = max(allowance, floor * (len(sessions) + missing))
+    targets = {}
+    if long is not None:
+        targets[long] = max(floor, min(long_limit, remaining - floor * (len(sessions) + missing - 1)))
+        remaining -= targets[long]
+    elif missing and sessions[0].sport != "swimming":
+        # A dropped long in taper does not free its time for quality work.
+        remaining -= min(long_limit, remaining - floor * (len(sessions) + missing - 1))
+        missing -= 1
+    # Short roles relinquish time first. No scaling of all legacy sessions.
+    others = sorted((i for i in range(len(sessions)) if i != long),
+                    key=lambda i: sessions[i].target_duration_minutes)
+    for left, i in zip(range(len(others), 0, -1), others):
+        targets[i] = min(sessions[i].target_duration_minutes, remaining // (left + missing))
+        remaining -= targets[i]
+    return targets
+
+
+def apply_horizons(context, budget, intent, config, previous_long, blocks):
+    if config.athlete_id != intent.athlete_id or config.as_of != context.request.planning_date:
+        raise ValueError("HYBRID_HISTORY_SCOPE_MISMATCH")
+    adjustments = {a.code for a in budget.adjustments}
+    deload = "DELOAD" in adjustments
+    normal = (budget.available_days_in_horizon == 7 and not budget.competition_goal_ids
+              and not budget.competition_reserved_capacity
+              and all(p.phase.value in {"BASE", "BUILD", "SPECIFIC"} for p in budget.phase_exposure)
+              and not adjustments.intersection({"STATUS_MODERATION", "AVAILABILITY_CAP", "RECOVERY", "TAPER"}))
+    loading = (normal and "PROGRESSION" in adjustments and budget.baseline_load
+               and budget.target_load and budget.target_load >= budget.baseline_load)
+    steps = {"running": config.long_run_progression_minutes, "cycling": config.long_bike_progression_minutes,
+             "swimming": config.swim_progression_minutes}
+    # Keep V1's permission to exceed defaults for established frequencies.
+    # Its historical medians included empty weeks, so never inherit its cuts.
+    permissions = individualize(context, budget, intent, config, previous_long).session_intents
+    result = list(intent.session_intents)
+    for horizon in config.horizons:
+        sport = horizon.sport
+        indices = [i for i, s in enumerate(result) if s.sport == sport]
+        if not indices:
+            continue
+        group = [result[i].model_copy(update={"target_duration_minutes": max(
+            result[i].target_duration_minutes, permissions[i].target_duration_minutes)}) for i in indices]
+        habitual = (context.preferences.discipline_sessions_per_week or {}).get(sport, len(group))
+        facts = _evidence(horizon, max(habitual, len(group)))
+        reliable = facts["recent"] and facts["active"] >= 3
+        floor = config.minimum_session_minutes
+        allowance = facts["weekly"]
+        long_limit = facts["long"]
+        if reliable:
+            # A completed loading block provides at most one existing discipline
+            # step. The history ceiling is never extrapolated into the future.
+            if facts["supported"] is not None and (loading or deload):
+                increment = blocks * steps[sport]
+                allowance = max(allowance, min(allowance + increment, facts["supported"]))
+                long_limit = max(long_limit, min(long_limit + increment, facts["supported_long"]))
+            targets = _split(group, allowance, long_limit, floor, habitual)
+        for j, i in enumerate(indices):
+            s = result[i]
+            old = s.target_duration_minutes
+            target = min(group[j].target_duration_minutes, targets[j]) if reliable else old
+            # The original candidate already includes availability, objective,
+            # prior + step, discharge and taper. Never undo those restrictions.
+            is_long = s.role.endswith("_LONG")
+            trace = s.progression
+            if target > old:
+                trace = trace.model_copy(update={"cap_minutes": permissions[i].progression.cap_minutes})
+            if is_long and trace.cap_minutes is not None:
+                target = min(target, trace.cap_minutes)
+            decision = reason("HYBRID_VOLUME_V2", "multi_volume.apply_horizons",
+                **facts, as_of=config.as_of.isoformat(), block=blocks + 1, phase=intent.phase,
+                reliable=reliable, reference=old, minutes=target, allowance=allowance,
+                long_limit=long_limit, previous=previous_long.get(sport) if is_long else None,
+                deload=deload, protected=not normal, minimum=floor,
+                actual_count=len(group), conflict=reliable and facts["requested"] * floor > allowance)
+            result[i] = s.model_copy(update={"target_duration_minutes": target,
+                "progression": trace.model_copy(update={"decisions": trace.decisions + (decision,)})})
+    return intent.model_copy(update={"session_intents": tuple(result)})
