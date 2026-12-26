@@ -167,13 +167,15 @@ def get_preview_evaluation(preview_id: UUID, week_start: date | None = None, ava
         row=app.get(preview_id=preview_id,athlete_id=current.athlete_id)
     except (PlanningPreviewNotFoundError,PlanningPreviewAthleteMismatchError) as error:
         _raise(error)
-    evidence = preview_evidence(session, row.id)
-    policies = dict(server_policy=configured_policy(settings), stored_policy=stored_policy(row, evidence))
-    if not settings.planning_evaluation_enabled:
-        return {**policies,"status":"DISABLED","summary":None,"week":None,"message":"Evaluación observacional desactivada."}
-    if availability_only:
-        return {**policies,"status":"AVAILABLE","summary":None,"week":None,"message":"Evaluación informativa disponible."}
     try:
+        evidence = preview_evidence(session, row.id)
+        recorded = stored_policy(row, evidence)
+        policies = dict(server_policy=configured_policy(settings), stored_policy=recorded,
+                        automatic_frequency=evidence.get("automatic_frequency") if evidence and recorded == "LEGACY" else None)
+        if not settings.planning_evaluation_enabled:
+            return {**policies,"status":"DISABLED","summary":None,"week":None,"message":"Evaluación observacional desactivada."}
+        if availability_only:
+            return {**policies,"status":"AVAILABLE","summary":None,"week":None,"message":"Evaluación informativa disponible."}
         artifact=app.artifact(row)
         if artifact.athlete_id!=current.athlete_id:
             raise PlanningPreviewAthleteMismatchError()

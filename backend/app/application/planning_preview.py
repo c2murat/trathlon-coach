@@ -115,7 +115,7 @@ class PlanningPreviewApplication:
         settings = get_settings()
         hybrid = settings.hybrid_volume_enabled
         options = {"history_observer": history.extend} if hybrid else {}
-        if hybrid and settings.hybrid_volume_policy in {"multi", "continuity"}:
+        if hybrid and settings.hybrid_volume_policy in {"multi", "continuity", "progressive"}:
             options["extended_history"] = True
         context = PlanningContextAssembler(
             self.session,
@@ -127,9 +127,10 @@ class PlanningPreviewApplication:
         if hybrid and context.preferences.target_sessions_per_week is not None:
             config = HybridVolumeConfig(**config.model_dump(), athlete_id=request.athlete_id,
                 as_of=request.planning_date, profiles=summarize_history(history, request.planning_date))
-            if settings.hybrid_volume_policy in {"multi", "continuity"}:
+            if settings.hybrid_volume_policy in {"multi", "continuity", "progressive"}:
                 from app.domains.planning.multi_volume import with_horizons
-                config = with_horizons(config, history, continuity=settings.hybrid_volume_policy == "continuity")
+                config = with_horizons(config, history, continuity=settings.hybrid_volume_policy == "continuity",
+                                       progressive=settings.hybrid_volume_policy == "progressive")
         proposals = ExecutionAdaptationProposalAssembler(self.session).assemble(
             athlete_profile_id=request.athlete_id,
             as_of_date=request.planning_date,
@@ -215,7 +216,8 @@ class PlanningPreviewApplication:
             try:
                 with self.session.begin_nested():
                     payload = capture_preview_evidence(artifact, shadow, self._intent_drafts,
-                        policy=configured_policy(settings) if isinstance(config, HybridVolumeConfig) else "LEGACY")
+                        policy=configured_policy(settings) if isinstance(config, HybridVolumeConfig) else "LEGACY",
+                        automatic=context.preferences.target_sessions_per_week is None)
                     self.session.add(PlanningPreviewEvidence(preview_id=row.id,payload=payload))
                     self.session.flush()
             except Exception as error:

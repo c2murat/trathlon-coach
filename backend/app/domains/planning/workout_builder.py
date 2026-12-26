@@ -155,6 +155,12 @@ class WorkoutBuilderConfig(FrozenModel):
         return self
 
 
+class ProgressiveWorkoutConfig(WorkoutBuilderConfig):
+    # Included in both seed and distributed fingerprints.
+    stage: int = Field(ge=0, le=2)
+    steady_long: bool
+
+
 class StructuredWorkoutValidationIssue(FrozenModel):
     code: str
     context: dict[str, str | int | bool | None] = Field(default_factory=dict)
@@ -413,6 +419,8 @@ def _time_endurance_steps(context, session, config, total, progression):
         "sweet_spot" if session.discipline == "cycling" else "tempo"
     ) if session.phase.value in {"BUILD", "SPECIFIC"} else None
     quality = quality_family and session.session_type in {SessionType.RUN_LONG, SessionType.BIKE_LONG} and total >= 4500
+    if isinstance(config, ProgressiveWorkoutConfig) and config.steady_long:
+        quality = False
     if not quality:
         return (_step("warmup", warmup, warmup_target), _step("work", middle, aerobic), _step("cooldown", cooldown, cooldown_target))
     work = (600, 720, 900)[progression]
@@ -449,6 +457,18 @@ def _quality_catalog_steps(context, session, config, total, progression):
     while repeats > 2 and warmup + cooldown + repeats * (work + recovery) > total:
         repeats -= 1
     cycle = repeats * (work + recovery)
+    if isinstance(config, ProgressiveWorkoutConfig) and family == "tempo" and warmup + cooldown + cycle > total:
+        # Keep two controlled efforts when the catalogue cannot fit. Never
+        # borrow from transitions or exceed the intended time per repetition.
+        repeats = 2
+        # Retain catalogue recovery where feasible. A short dose gets
+        # at least the existing recovery and minimum work, with no added time.
+        available = (total - warmup - cooldown) // repeats
+        recovery = max(config.recovery_seconds, min(recovery, available - config.minimum_work_seconds))
+        work = min(work, available - recovery)
+        if work < config.minimum_work_seconds:
+            return _quality_steps(total, _target_for(context, session, config, family), session, config)[0]
+        cycle = repeats * (work + recovery)
     if warmup + cooldown + cycle > total:
         return _quality_steps(total, _target_for(context, session, config, family), session, config)[0]
     cooldown += total - warmup - cooldown - cycle
@@ -667,10 +687,16 @@ def build_structured_workout(context: PlanningContext, session: SessionPrescript
     target, provenance, target_decision, target_warnings = _target(context, session, config)
     total = session.target_duration_minutes * 60
     family = _family(session.session_type)
-    progression = _progression_level(context, session)
+    progressive = isinstance(config, ProgressiveWorkoutConfig)
+    progression = config.stage if progressive else _progression_level(context, session)
     if session.discipline == "swimming":
         fitting = {}
         steps = _swim_steps(context, session, config, total, progression, fitting)
+        if progressive:
+            while fitting and progression > 0:
+                progression -= 1
+                fitting = {}
+                steps = _swim_steps(context, session, config, total, progression, fitting)
         template_warnings = fitting.get("warnings", ()); template_decisions = fitting.get("decisions", (WorkoutDecision(code=WorkoutDecisionCode.QUALITY_TEMPLATE if family in {"threshold", "interval"} else WorkoutDecisionCode.CONTINUOUS_TEMPLATE, context={"progression_level": progression}),))
     elif session.discipline == "strength":
         steps = _strength_steps(context, session, config, total, progression)

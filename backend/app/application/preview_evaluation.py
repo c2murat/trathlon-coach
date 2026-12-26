@@ -18,7 +18,7 @@ def configured_policy(settings):
     if not settings.hybrid_volume_enabled:
         return "LEGACY"
     return {"recent":"HYBRID_VOLUME_V1", "multi":"HYBRID_VOLUME_V2",
-            "continuity":"HYBRID_VOLUME_V3"}[settings.hybrid_volume_policy]
+            "continuity":"HYBRID_VOLUME_V3", "progressive":"HYBRID_VOLUME_V4"}[settings.hybrid_volume_policy]
 
 
 def stored_policy(row, evidence):
@@ -29,15 +29,15 @@ def stored_policy(row, evidence):
         return evidence["policy"]
     structure = row.artifact.get("structural_planning")
     if structure:
-        for week in structure["weeks"]:
-            for session in week["intent"]["session_intents"]:
-                for decision in session["progression"]["decisions"]:
+        for week in structure.get("weeks", ()):
+            for session in week.get("intent", {}).get("session_intents", ()):
+                for decision in session.get("progression", {}).get("decisions", ()):
                     if decision["code"].startswith("HYBRID_VOLUME_"):
                         return decision["code"]
     return None
 
 
-def capture_preview_evidence(artifact, shadow, drafts=None, *, policy=None):
+def capture_preview_evidence(artifact, shadow, drafts=None, *, policy=None, automatic=False):
     """Called by the generating producer only; never backfills an old preview."""
     if (shadow.athlete_id, shadow.context_fingerprint, shadow.plan_fingerprint) != (artifact.athlete_id, artifact.context_fingerprint, artifact.session_plan.fingerprint):
         raise ValueError("CAPTURE_SCOPE_MISMATCH")
@@ -67,6 +67,7 @@ def capture_preview_evidence(artifact, shadow, drafts=None, *, policy=None):
         "intent_report":shadow.model_dump(mode="json"),"weeks":captures}
     if policy:
         data["policy"] = policy
+        data["automatic_frequency"] = automatic
     return {**data,"snapshot":context_fingerprint(data)}
 
 
@@ -181,9 +182,11 @@ def continuity_explanation(d, first):
         counts = " / ".join(str(d[f"days{n}"]) for n in (7,28,90,180,365))
         parts.extend([messages[d["state"]], f"Actividades en 7, 28, 90, 180 y 365 días respectivamente · {counts}."])
         if d["last"]:
-            parts.append(f"Último registro hace {d['last']} días. {d['anchored_active']} de las cuatro semanas hasta ese día con actividad.")
+            parts.append(f"Último registro hace {d['last']} días. {d['anchored_active']} de las cuatro semanas cerradas hace {d['anchor']} días con actividad.")
         if d["anchored_active"] == 1 and d["state"] != "STALE":
             parts.append("Una única semana no establece una duración habitual. Solo se reserva el mínimo.")
+        if d["anchor"] != d["last"]:
+            parts.append("La actividad más reciente sin distancia confirma continuidad. Su semana aún está abierta y no modifica la mediana.")
         if d["time_only"]:
             parts.append(f"{d['time_only']} registros sin distancia solo aportan tiempo.")
         parts.append(f"Referencia semanal de {d['allowance']} min. Se reservan {d['minimum']} min por sesión habitual.")
@@ -207,7 +210,88 @@ def continuity_explanation(d, first):
     return f"{d['reference']} → {d['minutes']} min. " + " ".join(parts)
 
 
-def duration_decisions(intent):
+def _work_summary(workout):
+    if not workout.definition:
+        return None
+    parts = []
+    for node in workout.definition.steps:
+        repeated = node.kind == "repeat"
+        for leaf in node.steps if repeated else (node,):
+            if leaf.phase not in {"work", "drill", "recovery"} or not leaf.duration:
+                continue
+            duration = leaf.duration
+            amount = f"{duration.meters} m" if duration.mode == "distance" else f"{duration.seconds} s"
+            label = {"work":"trabajo", "drill":"técnica", "recovery":"recuperación"}[leaf.phase]
+            factor = f"{node.repetitions} × " if repeated else ""
+            parts.append(f"{label} {factor}{amount}")
+    return ", ".join(parts)
+
+
+def _projected_explanation(d, first, session, artifact, start):
+    phases = {"BASE":"Construir resistencia y regularidad.",
+              "BUILD":"Consolidar el trabajo de calidad.",
+              "SPECIFIC":"Practicar esfuerzos de competición dentro de los límites actuales.",
+              "MAINTENANCE":"Mantener lo trabajado sin otro incremento.",
+              "TAPER":"Reducir fatiga antes de competir.",
+              "RECOVERY":"Facilitar la recuperación."}
+    parts = [f"Objetivo de {d['minutes']} min."]
+    if first:
+        parts.append(phases.get(d["phase"], "Respetar la fase y el calendario."))
+        counts = " / ".join(str(d[f"days{n}"]) for n in (7,28,90,180,365))
+        parts.append(f"Registros en 7, 28, 90, 180 y 365 días · {counts}.")
+        parts.append(f"Referencia inicial de {d['anchored_weekly']} min por semana. "
+                     f"Proyección de {d['allowance']} min con límite de {d['projected_ceiling']} min.")
+        if d["deload"]:
+            parts.append("Descarga. Se reduce el largo sin trasladar minutos a otra sesión.")
+        elif d["hold"]:
+            parts.append("El calendario o la fase restringen el aumento.")
+        elif not d["has_goal"]:
+            parts.append("Sin tramo objetivo aplicable. Se conserva el punto de partida.")
+        elif d["state"] in {"UNKNOWN", "STALE", "RETURN", "SPARSE", "DIVERGENT"}:
+            parts.append("Historial insuficiente, antiguo o contradictorio. Sin crecimiento adicional.")
+        elif d["state"] == "GAP":
+            parts.append("Faltan registros recientes. Se aplaza el crecimiento un bloque.")
+        if d["margin"]:
+            parts.append(f"Se reparten {d['margin']} min adicionales entre roles según semanas comparables.")
+        elif not d["supported"]:
+            parts.append("No hay suficientes semanas con la frecuencia solicitada para progresar.")
+        if d["time_only"]:
+            parts.append("Los registros sin distancia solo acreditan tiempo.")
+        if d["conflict"]:
+            parts.append("Los mínimos por sesión superan el volumen observado.")
+        parts.append("El aumento previsto depende de completar y tolerar el trabajo. Revisa la evolución antes de avanzar.")
+    if session.role.endswith("_LONG"):
+        if d["steady_long"]:
+            parts.append("Largo aeróbico por descarga o por tener otra sesión de calidad en la disciplina.")
+        parts.append(f"El reparto reserva hasta {d['long_limit']} min para el largo, sujeto al paso previo y al objetivo.")
+    elif d["minutes"] == d["minimum"]:
+        parts.append("Se alcanza el mínimo al repartir el tiempo entre las sesiones.")
+    elif d["minutes"] == d["reference"]:
+        parts.append("Se mantiene el límite del rol y del tiempo disponible.")
+    else:
+        parts.append("La frecuencia y el reparto semanal limitan los minutos disponibles.")
+    if artifact:
+        same = [p for p in artifact.sessions if p.prescription.session_type.value == session.role]
+        current = [p for p in same if p.prescription.weekly_budget_start == start
+                   and p.prescription.target_duration_minutes == d["minutes"]]
+        earlier = [p for p in same if p.prescription.weekly_budget_start < start]
+        if len(current) == 1:
+            work = _work_summary(current[0].workout)
+            if work:
+                parts.append(f"Ahora, {work}.")
+                if earlier:
+                    previous = max(earlier, key=lambda p:p.prescription.date)
+                    before = _work_summary(previous.workout)
+                    if before == work:
+                        parts.append("Se mantiene la estructura de la última sesión de este tipo.")
+                    elif before:
+                        parts.append(f"En la anterior, {before}.")
+        if session.role.endswith("_TEMPO") and d["minutes"] == 20:
+            parts.append("Tempo breve. No cabe la serie completa del catálogo.")
+    return " ".join(parts)
+
+
+def duration_decisions(intent, artifact=None):
     """Render captured decisions only. Never infer history from the final workout."""
     messages = {
         "SPARSE": "Sin continuidad reciente suficiente. Se conserva la regla anterior.",
@@ -226,6 +310,12 @@ def duration_decisions(intent):
     seen = set()
     for session in intent.session_intents:
         for decision in session.progression.decisions:
+            if decision.code == "HYBRID_VOLUME_V4":
+                data = {v.name:v.value for v in decision.inputs}
+                yield {"role":session.role, "explanation":_projected_explanation(
+                    data, session.sport not in seen, session, artifact, intent.week_start)}
+                seen.add(session.sport)
+                continue
             if decision.code == "HYBRID_VOLUME_V3":
                 data = {v.name: v.value for v in decision.inputs}
                 yield {"role": session.role, "explanation": continuity_explanation(data, session.sport not in seen)}
@@ -249,6 +339,47 @@ def duration_decisions(intent):
             if data["conflict"]:
                 text += " La frecuencia o los mínimos superan lo observado."
             yield {"role": session.role, "explanation": text}
+
+
+def _season_notes(artifact, week, intent):
+    """Explain stored seasonal evidence, including cross-week recovery."""
+    season = artifact.season_structure
+    if len(season.goals) < 2:
+        return
+    if intent:
+        reasons = {r.code for r in intent.frequency_reasons}
+        if "CUSTOM_HABITUAL_FREQUENCIES" in reasons:
+            yield ("Reparto personalizado por disciplina. Las semanas parciales y el límite "
+                   "de fuerza en taper pueden modificar el reparto habitual.")
+        elif "ACTIVE_SPORT_SEED" in reasons:
+            yield (f"Total elegido de {intent.requested_sessions} sesiones. El reparto por deporte es automático. "
+                   "Se reserva fuerza y se priorizan los deportes según su peso entre los objetivos "
+                   "pendientes y las sesiones ya previstas. Al pasar una prueba puede cambiar el reparto.")
+        elif intent.frequency_source == "legacy":
+            yield "Frecuencia y reparto automáticos. La composición puede variar entre objetivos."
+    if any(s.discipline == "competition" for s in week.sessions):
+        yield ("La competición ocupa una plaza. La estimación de los entrenamientos no incluye "
+               "su esfuerzo real, que sigue sin conocerse.")
+    recovery = [block for block in season.blocks if block.phase.value == "RECOVERY"
+                and block.start_date <= week.week_end and block.end_date >= week.week_start]
+    for block in recovery:
+        yield (f"Recuperación poscompetición del {block.start_date:%d/%m} al {block.end_date:%d/%m}. "
+               "La fase semanal puede diferir de la del día.")
+        for pair in artifact.sessions:
+            session = pair.prescription
+            if (session.weekly_budget_start != week.week_start or session.discipline == "competition"
+                    or not block.start_date <= session.date <= block.end_date):
+                continue
+            definition = pair.workout.definition
+            repeats = definition and any(node.kind == "repeat" for node in definition.steps)
+            detail = " Incluye repeticiones." if repeats else ""
+            yield (f"Revisa la sesión del {session.date:%d/%m} de {session.target_duration_minutes} min "
+                   f"en recuperación.{detail} La tolerancia tras la prueba aún no se ha observado.")
+    if (intent and intent.phase == "BASE"
+            and any(g.date < week.week_start for g in season.goals)
+            and any(g.date > week.week_end for g in season.goals)):
+        yield ("La fase de base responde al tiempo hasta el objetivo siguiente. "
+               "El plan previo no demuestra entrenamientos completados ni una mejora de capacidad.")
 
 
 def observe_preview(artifact, week_start: date | None = None, *, evidence=None):
@@ -319,7 +450,7 @@ def observe_preview(artifact, week_start: date | None = None, *, evidence=None):
         "load":load_values,"differences":differences,"notices":notices,
         "limitations":["Algunas correspondencias u objetivos no están disponibles."] if partial else [],
         "load_note":"La estimación procede del entrenamiento prescrito, no de actividad realizada. Conserva la incertidumbre del método."})
-    if intent and (decisions := list(duration_decisions(intent))):
+    if intent and (decisions := list(duration_decisions(intent, artifact))):
         result["week"]["duration_decisions"] = decisions
     if legacy_load:
         for entry in legacy_load.sessions:
@@ -344,6 +475,7 @@ def observe_preview(artifact, week_start: date | None = None, *, evidence=None):
         result["week"]["load_note"] += " Calidad baja o insuficiente: la tolerancia del 15 % no certifica equivalencia ni sobrecarga fisiológica."
     if legacy_load and legacy_load.within_tolerance is False:
         result["week"]["limitations"].append("El volumen prescrito y el presupuesto histórico no coinciden según la estimación vigente. Las duraciones siguen las políticas de volumen e historial; la asignación de puntos no ajusta automáticamente esos minutos.")
+    result["week"]["limitations"].extend(_season_notes(artifact, week, intent))
     result["week"]["limitations"] = list(dict.fromkeys(result["week"]["limitations"]))
     if shadow is not None:
         result["week"]["unassigned"]=evidence["weeks"][week_start.isoformat()]["unassigned"]

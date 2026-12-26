@@ -7,7 +7,7 @@ from datetime import date
 
 from app.domains.planning.contracts import context_fingerprint
 from app.domains.planning.weekly_intent import prescriptions_by_intent
-from app.domains.planning.workout_builder import build_structured_workout, STRUCTURED_WORKOUT_SCHEMA_VERSION
+from app.domains.planning.workout_builder import build_structured_workout, STRUCTURED_WORKOUT_SCHEMA_VERSION, ProgressiveWorkoutConfig
 
 
 def bind_legacy_draft_identity(draft, context, prescription, config):
@@ -33,6 +33,7 @@ class IntentWorkoutBuild:
         self.config = config
         self.drafts = {}
         self.week_counts = {}
+        self.configs = {}
 
     def prepare(self, intent, prescriptions):
         if len(prescriptions) != len(intent.session_intents):
@@ -40,7 +41,14 @@ class IntentWorkoutBuild:
         for session, prescription in zip(intent.session_intents, prescriptions, strict=True):
             if session.intent_id in self.drafts:
                 raise ValueError("SESSION_INTENT_BUILT_TWICE")
-            self.drafts[session.intent_id] = build_structured_workout(self.context, prescription, self.config)
+            config = self.config
+            for decision in session.progression.decisions:
+                if decision.code == "HYBRID_VOLUME_V4":
+                    inputs = {v.name:v.value for v in decision.inputs}
+                    config = ProgressiveWorkoutConfig(**config.model_dump(),
+                        stage=inputs["stage"], steady_long=inputs["steady_long"])
+            self.configs[session.intent_id] = config
+            self.drafts[session.intent_id] = build_structured_workout(self.context, prescription, config)
         self.week_counts[intent.week_start] = len(prescriptions)
 
     def finish(self, plan, structural_report):
@@ -53,7 +61,7 @@ class IntentWorkoutBuild:
                     drafts.append(build_structured_workout(self.context, prescription, self.config))
                 else:
                     key = ordered[id(prescription)]
-                    drafts.append(bind_legacy_draft_identity(self.drafts[key], self.context, prescription, self.config))
+                    drafts.append(bind_legacy_draft_identity(self.drafts[key], self.context, prescription, self.configs[key]))
         return tuple(drafts)
 
     def annotate(self, structural_report):

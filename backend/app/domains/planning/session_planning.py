@@ -723,6 +723,13 @@ def _needs(context, budget, config, previous_long, quality_exposure=None, qualit
             -(discipline_map.get(discipline).target_share or 0) if discipline_map.get(discipline) else 0,
             discipline,
         ))
+    # The global slot stays unique. In development and race preparation
+    # prioritise deferred opportunities before the existing stimulus tiebreak.
+    progressive_quality = (getattr(config, "policy", None) == "HYBRID_VOLUME_V4"
+                           and context.quality_exposure is not None
+                           and budget.dominant_phase in {SeasonPhase.BUILD, SeasonPhase.SPECIFIC})
+    if progressive_quality:
+        quality_candidates.sort(key=lambda discipline: -quality_debt.get(discipline, 0))
     selected_quality = quality_candidates[0] if quality_candidates else None
     debt_before = {discipline: quality_debt.get(discipline, 0) for discipline in quality_candidates}
     debt_after = {
@@ -742,8 +749,10 @@ def _needs(context, budget, config, previous_long, quality_exposure=None, qualit
                 phase_relevance=1, goal_relevance=allocation.target_share or Decimal(0),
                 discipline_need=discipline_need[discipline], target_share=allocation.target_share or Decimal(0),
                 selected=discipline == selected_quality,
-                reason="LOWEST_STIMULUS_EXPOSURE_THEN_DEBT_DISCIPLINE_SHARE" if discipline == selected_quality else "GLOBAL_QUALITY_SLOT_AWARDED_TO_OTHER_DISCIPLINE",
-                algorithm_version=QUALITY_SELECTION_VERSION,
+                reason=(("DEFERRED_OPPORTUNITY_THEN_STIMULUS" if progressive_quality else
+                         "LOWEST_STIMULUS_EXPOSURE_THEN_DEBT_DISCIPLINE_SHARE")
+                        if discipline == selected_quality else "GLOBAL_QUALITY_SLOT_AWARDED_TO_OTHER_DISCIPLINE"),
+                algorithm_version="HYBRID_VOLUME_V4" if progressive_quality else QUALITY_SELECTION_VERSION,
                 base_session_type=base_type, quality_capable=True,
                 quality_candidate_type=session_type,
                 cold_start=cold_start[discipline],
@@ -1038,6 +1047,7 @@ def build_session_plan(context: PlanningContext, season: SeasonStructure, budget
     structures = {}
     owns_structure = structural_intent and context.preferences.target_sessions_per_week is not None
     quality_exposure = dict(historical_exposure); quality_debt = {}
+    block_week = 0
     completed_blocks = 0
     for budget in budgets.budgets:
         quality_trace = []
@@ -1047,10 +1057,13 @@ def build_session_plan(context: PlanningContext, season: SeasonStructure, budget
             intent = create_weekly_planning_intent(
                 context, budget, budgets.baseline, config, previous_long, previous_long_dates,
                 quality_exposure, quality_debt, quality_trace, historical_exposure, coherent_volume=coherent_volume,
-                completed_blocks=completed_blocks,
+                completed_blocks=completed_blocks, block_week=block_week,
             )
             if any(a.code == "DELOAD" for a in budget.adjustments):
                 completed_blocks += 1
+                block_week = 0
+            else:
+                block_week += 1
             needs = needs_from_intent(intent)
             if intent_observer is not None:
                 intent_observer(intent)
@@ -1074,6 +1087,11 @@ def build_session_plan(context: PlanningContext, season: SeasonStructure, budget
         if not owns_structure:
             sessions, warnings = _place(context, budget, needs, {s.date for s in competitions}, config, previous_long_dates)
         sessions = tuple(sorted((*competitions, *sessions), key=lambda item: (item.date, item.session_type.value, item.discipline)))
+        suppress_embedded = set()
+        if owns_structure and getattr(config, "policy", None) == "HYBRID_VOLUME_V4":
+            suppress_embedded = {s.sport for s in intent.session_intents if any(
+                v.name == "steady_long" and v.value is True for d in s.progression.decisions
+                if d.code == "HYBRID_VOLUME_V4" for v in d.inputs)}
         for session in sessions:
             if session.session_type in {SessionType.RUN_LONG, SessionType.BIKE_LONG}:
                 previous_long[session.discipline] = session.target_duration_minutes
@@ -1084,6 +1102,7 @@ def build_session_plan(context: PlanningContext, season: SeasonStructure, budget
             embedded_long_quality = (
                 session.session_type in {SessionType.RUN_LONG, SessionType.BIKE_LONG}
                 and session.phase in {SeasonPhase.BUILD, SeasonPhase.SPECIFIC}
+                and session.discipline not in suppress_embedded
                 and (session.target_duration_minutes or 0) >= 75
             )
             if explicit_quality or embedded_long_quality:

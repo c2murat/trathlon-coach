@@ -74,6 +74,7 @@ class EvaluationWeek(BaseModel):
 class PlanningEvaluationResponse(BaseModel):
     stored_policy: str | None = None
     server_policy: str | None = None
+    automatic_frequency: bool | None = None
     status: Literal["DISABLED","AVAILABLE","PARTIAL","UNAVAILABLE","ERROR"]
     fingerprint: str | None = None
     summary: EvaluationSummary | None = None

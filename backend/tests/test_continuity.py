@@ -95,3 +95,37 @@ def test_v3_generation_and_short_tempo_observation(monkeypatch):
         result = observe_preview(artifact, tempo.weekly_budget_start, evidence=evidence)
         assert any("versión corta" in note for note in result["week"]["limitations"])
     engine.dispose()
+
+
+def test_new_duration_only_ride_cannot_rotate_completed_weeks():
+    ctx, _ = scenario()
+    rows = samples(ctx, "cycling", [[54, 67], [], [74], [136]])
+    for r in rows:
+        r.local_date -= timedelta(days=5)
+    extra = samples(ctx, "cycling", [[43]])[0]
+    extra.distance = 0
+    before, after = [bounds(ctx, h, index=1) for h in (rows, rows+[extra])]
+    assert after["last"] == 1 and after["anchor"] == 6 and after["time_only"] == 1
+    assert before["anchored_weekly"] == after["anchored_weekly"] == 121
+
+
+def test_server_policy_is_not_historical_evidence():
+    from app.core.settings import get_settings
+    from tests.test_preview_evaluation import configured
+    client, session, preview_id, _ = configured()
+    try:
+        client.app.dependency_overrides[get_settings] = lambda: Settings(_env_file=None,
+            hybrid_volume_enabled=True, hybrid_volume_policy="continuity", planning_evaluation_enabled=False)
+        response = client.get(f"/planning/previews/{preview_id}/evaluation?availability_only=true").json()
+        assert response["status"] == "DISABLED"
+        assert response["server_policy"] == "HYBRID_VOLUME_V3"
+        assert response["stored_policy"] is None
+    finally:
+        session.close()
+
+
+def test_sparse_and_contradictory_evidence():
+    ctx, _ = scenario()
+    assert bounds(ctx, samples(ctx, "running", [[180]]))["anchored_long"] == 20
+    rows = samples(ctx, "running", [[100, 50]] * 4 + [[30, 25]] * 8)
+    assert bounds(ctx, rows)["state"] == "DIVERGENT"

@@ -18,9 +18,9 @@ def describe(nodes, factor=1):
                        target=node.target.model_dump(mode="json", exclude_none=True) if node.target else None)
 
 
-def measure(ctx, rows, *, multi=False, continuity=False):
+def measure(ctx, rows, *, multi=False, continuity=False, progressive=False):
     started = perf_counter()
-    artifact, shadow, _ = compare_input(ctx, rows, multi=multi, continuity=continuity)
+    artifact, shadow, _ = compare_input(ctx, rows, multi=multi, continuity=continuity, progressive=progressive)
     elapsed = perf_counter() - started
     weeks = []
     for week, review, load, structure in zip(artifact.session_plan.weeks, shadow.weeks,
@@ -49,7 +49,7 @@ def measure(ctx, rows, *, multi=False, continuity=False):
                        for s in load.sessions],
             warnings=[w.code for w in week.warnings],
             decisions=[{v.name:v.value for v in d.inputs} for s in review.intent.session_intents
-                       for d in s.progression.decisions if d.code in {"HYBRID_VOLUME_V1", "HYBRID_VOLUME_V2", "HYBRID_VOLUME_V3"}]))
+                       for d in s.progression.decisions if d.code in {"HYBRID_VOLUME_V1", "HYBRID_VOLUME_V2", "HYBRID_VOLUME_V3", "HYBRID_VOLUME_V4"}]))
     return dict(seconds=elapsed, weeks=weeks)
 
 
@@ -60,7 +60,8 @@ def main():
         before, after = measure(ctx, None), measure(ctx, history)
         for a, b in zip(before["weeks"], after["weeks"], strict=True):
             assert (a["start"], a["budget"], a["phase"]) == (b["start"], b["budget"], b["phase"])
-        cases[f"{count}-{day}"] = dict(reference=before, hybrid=after, multi=measure(ctx, history, multi=True), continuity=measure(ctx, history, continuity=True))
+        cases[f"{count}-{day}"] = dict(reference=before, hybrid=after, multi=measure(ctx, history, multi=True), continuity=measure(ctx, history, continuity=True),
+            progressive=measure(ctx, history, progressive=True))
     print(json.dumps(cases, default=str))
 
 

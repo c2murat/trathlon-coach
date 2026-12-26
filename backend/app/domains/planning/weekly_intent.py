@@ -365,7 +365,7 @@ def build_weekly_intent(context, budget, baseline, config, needs, trace, previou
 
 def create_weekly_planning_intent(context, budget, baseline, config, previous_long, previous_dates,
                                   quality_exposure, quality_debt, quality_trace, historical_exposure, *, coherent_volume=False,
-                                  completed_blocks=0):
+                                  completed_blocks=0, block_week=0):
     """Own frequency/composition once; reuse legacy role/duration/allocation rules."""
     from app.domains.planning.session_planning import _frequency, _needs
     frequency_trace = {}
@@ -387,7 +387,7 @@ def create_weekly_planning_intent(context, budget, baseline, config, previous_lo
         if isinstance(config, HybridVolumeConfig):
             from app.domains.planning.multi_volume import MultiVolumeConfig, apply_horizons
             if isinstance(config, MultiVolumeConfig):
-                intent = apply_horizons(context, budget, intent, config, previous_long, completed_blocks)
+                intent = apply_horizons(context, budget, intent, config, previous_long, completed_blocks, block_week)
             else:
                 intent = individualize(context, budget, intent, config, previous_long)
         intent = activate_endurance_volume(context, intent, config)
@@ -470,7 +470,7 @@ def compare_weekly_intent(intent: WeeklyPlanningIntent, week) -> WeeklyIntentCom
         observations.append(ActualSessionObservation(intent_id=desired.intent_id, sport=actual.discipline,
             role=actual.session_type.value, date=actual.date, target_duration_minutes=actual.target_duration_minutes,
             allocated_load=actual.target_load, key_session=actual.key_session))
-        captured = next((v.value for d in desired.progression.decisions if d.code in {"HYBRID_VOLUME_V1", "HYBRID_VOLUME_V2", "HYBRID_VOLUME_V3"}
+        captured = next((v.value for d in desired.progression.decisions if d.code in {"HYBRID_VOLUME_V1", "HYBRID_VOLUME_V2", "HYBRID_VOLUME_V3", "HYBRID_VOLUME_V4"}
                          for v in d.inputs if v.name == "minutes"), desired.progression.final_legacy_minutes)
         if actual.target_duration_minutes != desired.target_duration_minutes or captured != desired.target_duration_minutes:
             issue("UNEXPLAINED_DURATION", "MISMATCH", "FINAL_DURATION_DIFFERS_FROM_CAPTURED_LEGACY_RULE", desired,

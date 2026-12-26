@@ -18,6 +18,11 @@ describe("optional preview observation",()=>{
   expect(await screen.findByText("Híbrida V1")).toBeVisible();
   expect(screen.getByText(/Configuración actual del servidor/)).toHaveTextContent("Continuidad V3");
  });
+ it("identifies progressive prescriptions and their uncertainty",async()=>{
+  show(clientWith({...available,stored_policy:"HYBRID_VOLUME_V4",server_policy:"HYBRID_VOLUME_V3"}));
+  expect(await screen.findByText("Progresión V4")).toBeVisible();
+  expect(screen.getByText(/Configuración actual del servidor/)).toHaveTextContent("Continuidad V3");
+ });
  it("shows recorded duration decisions for the selected week",async()=>{
   show(clientWith(available,summary,{...weekly,week:{...weekly.week!,duration_decisions:[
    {role:"RUN_EASY",explanation:"Referencia de esta semana 45 min → objetivo 52 min."}

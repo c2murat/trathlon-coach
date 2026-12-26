@@ -1,4 +1,4 @@
-"""V2 and V3 of the optional volume policy. All inputs are scoped to one planning request."""
+"""V2, V3 and V4 of the optional volume policy. All inputs are scoped to one planning request."""
 from statistics import median, median_low
 
 from .contracts import FrozenModel
@@ -22,8 +22,13 @@ class MultiVolumeConfig(HybridVolumeConfig):
     horizons: tuple[Horizon, ...]
 
 
+class ProgressiveVolumeConfig(MultiVolumeConfig):
+    policy: str = "HYBRID_VOLUME_V4"
+
+
 class ContinuityHorizon(Horizon):
     last: int | None
+    anchor: int | None
     gap_before_return: bool
     time_only: int
     counts: tuple[int, ...]
@@ -35,6 +40,11 @@ def _continuity(observations):
     # large session into another bucket or remove a low-volume week.
     ages = sorted({age for age, _, _ in observations})
     last = ages[0] if ages else None
+    # Prefer the last distance-backed observation within the same trailing
+    # week of evidence. A newer time-only ride is part of an unfinished
+    # week: it supports continuity but cannot rotate four complete weeks.
+    anchor = min((age for age, _, missing in observations
+                  if not missing and age - last < 7), default=last)
     buckets = {}
     returning = False
     for a, b in zip(ages, ages[1:]):
@@ -44,21 +54,22 @@ def _continuity(observations):
             returning = True
             break
     for age, minutes, _ in observations:
-        if age - last < 28:
-            buckets.setdefault((age - last)//7, []).append(minutes)
-    return dict(last=last, gap_before_return=returning,
-        time_only=sum(missing for age, _, missing in observations if age - last < 28),
+        if 0 <= age - anchor < 28:
+            buckets.setdefault((age - anchor)//7, []).append(minutes)
+    return dict(last=last, anchor=anchor, gap_before_return=returning,
+        time_only=sum(missing for age, _, missing in observations if age - anchor < 28),
         counts=tuple(sum(age <= n for age, _, _ in observations) for n in (7,28,90,180,365)),
         anchored=tuple(WeekSample(age=(i+1)*7, minutes=sum(v), longest=max(v), frequency=len(v))
                        for i,v in sorted(buckets.items())))
 
 
-def with_horizons(config, rows, *, continuity=False):
+def with_horizons(config, rows, *, continuity=False, progressive=False):
     """Keep complete seven-day buckets anchored to the day before planning.
 
     The oldest partial bucket in each window is excluded from weekly comparisons.
     No synthetic zero for a bucket with no usable records.
     """
+    continuity = continuity or progressive
     horizons = []
     for profile in config.profiles:
         buckets = {}
@@ -79,7 +90,8 @@ def with_horizons(config, rows, *, continuity=False):
         horizons.append(model(sport=profile.sport, **extra, weeks=tuple(
             WeekSample(age=end, minutes=sum(values), longest=max(values), frequency=len(values))
             for end, values in sorted(buckets.items()))))
-    return MultiVolumeConfig(**config.model_dump(), horizons=tuple(horizons))
+    config_type = ProgressiveVolumeConfig if progressive else MultiVolumeConfig
+    return config_type(**config.model_dump(), horizons=tuple(horizons))
 
 
 def _median(weeks, field):
@@ -147,7 +159,7 @@ def continuity_bounds(horizon, facts, floor):
     elif state in {"RETURN", "SPARSE"}:
         weekly = min(weekly, weeks[0].minutes)
         longest = min(longest, weeks[0].longest)
-    return dict(state=state, last=last, time_only=horizon.time_only,
+    return dict(state=state, last=last, anchor=horizon.anchor, time_only=horizon.time_only,
                 anchored_active=len(weeks), anchored_weekly=weekly, anchored_long=longest,
                 **{f"days{n}":v for n,v in zip((7,28,90,180,365),horizon.counts)})
 
@@ -174,7 +186,57 @@ def _split(sessions, allowance, long_limit, floor, habitual):
     return targets
 
 
-def apply_horizons(context, budget, intent, config, previous_long, blocks):
+def _project(horizon, facts, group, habitual, floor, step, blocks, week, phase,
+             adjustments, protected, has_goal):
+    """Distribute only the evidenced margin. Future blocks are conditional."""
+    base, long = facts["anchored_weekly"], facts["anchored_long"]
+    count = max(1, facts["requested"])
+    matched = [w for w in horizon.weeks if w.frequency >= count]
+    recent = [w for w in matched if w.age <= 90]
+    prior = [w for w in matched if 90 < w.age <= 180]
+    ceiling, long_ceiling = base, long
+    # Keep V2 replication requirements. With two recent samples require
+    # independent support in both older bands, then use both central values.
+    if (has_goal and facts["supported"] is not None and facts["state"] in {"STABLE", "GAP"}
+            and len(prior) >= 3):
+        ceiling = max(base, min(int(median(w.minutes for w in recent)), facts["prior"]))
+        long_ceiling = max(long, min(int(median(w.longest for w in recent)), _median(prior, "longest")))
+    elif has_goal and facts["supported"] and facts["state"] == "STABLE":
+        ceiling = max(base, facts["supported"])
+        long_ceiling = max(long, facts["supported_long"])
+    # Spread one existing step across the two transitions of a 3+1 cycle.
+    # No extra step for the specific/maintenance bridge or the deload.
+    bridge = phase in {"SPECIFIC", "MAINTENANCE"}
+    deload = "DELOAD" in adjustments
+    hold = protected and not (bridge and not adjustments.intersection(
+        {"RECOVERY", "STATUS_MODERATION", "AVAILABILITY_CAP", "TAPER"}))
+    delay = int(facts["state"] == "GAP")
+    transitions = 2 * (blocks - delay) + (0 if bridge else min(week, 2))
+    margin = 0 if hold else min(ceiling - base, step * max(0, transitions) // 2)
+    if bridge:
+        # Keep the last developed level through a phase transition.
+        margin = min(margin, step * max(0, blocks - delay))
+    allowance = base + margin
+    start = min(long, max(floor, base - floor * (count - 1)))
+    # Reserve the original complementary work, then share growth by role.
+    # For long-bearing disciplines develop two components: long and
+    # complementary volume. The latter is then divided between its roles.
+    limit = min(long_ceiling, start + margin // min(count, 2))
+    level = 0
+    if (not (hold or deload) and blocks >= delay and facts["state"] in {"STABLE", "GAP"}
+            and has_goal and facts["supported"]):
+        if phase == "SPECIFIC":
+            level = 2
+        elif phase == "BUILD":
+            level = min(2, 1 + week)
+        elif phase == "BASE" and margin:
+            level = 1
+    facts.update(projected_ceiling=ceiling, long_ceiling=long_ceiling, stage=level,
+                 block_week=week + 1, margin=margin, has_goal=has_goal, hold=hold)
+    return allowance, limit, _split(group, allowance, limit, floor, habitual)
+
+
+def apply_horizons(context, budget, intent, config, previous_long, blocks, block_week=0):
     if config.athlete_id != intent.athlete_id or config.as_of != context.request.planning_date:
         raise ValueError("HYBRID_HISTORY_SCOPE_MISMATCH")
     adjustments = {a.code for a in budget.adjustments}
@@ -213,7 +275,19 @@ def apply_horizons(context, budget, intent, config, previous_long, blocks):
             # A missing week freezes growth, including old V1 permissions.
             if bounds["state"] != "STABLE":
                 group = [result[i] for i in indices]
-        if reliable:
+        v4 = isinstance(config, ProgressiveVolumeConfig)
+        if v4:
+            leg = {"running":"run", "cycling":"bike", "swimming":"swim"}[sport]
+            has_goal = any(g.event_date >= budget.week_start and any(
+                s.sport == leg and s.distance_m for s in g.segments) for g in context.goals)
+            constrained = (budget.available_days_in_horizon != 7 or bool(budget.competition_goal_ids)
+                           or bool(budget.competition_reserved_capacity))
+            allowance, long_limit, targets = _project(
+                horizon, facts, group, habitual, floor, steps[sport], blocks, block_week,
+                intent.phase, adjustments, not normal, has_goal and not constrained)
+            facts["steady_long"] = deload or any(
+                s.role.endswith(("_INTERVAL", "_THRESHOLD", "_TEMPO")) for s in group)
+        elif reliable:
             # A completed loading block provides at most one existing discipline
             # step. The history ceiling is never extrapolated into the future.
             if (facts["supported"] is not None and (loading or deload)
@@ -234,7 +308,7 @@ def apply_horizons(context, budget, intent, config, previous_long, blocks):
                 trace = trace.model_copy(update={"cap_minutes": permissions[i].progression.cap_minutes})
             if is_long and trace.cap_minutes is not None:
                 target = min(target, trace.cap_minutes)
-            decision = reason("HYBRID_VOLUME_V3" if v3 else "HYBRID_VOLUME_V2", "multi_volume.apply_horizons",
+            decision = reason("HYBRID_VOLUME_V4" if v4 else "HYBRID_VOLUME_V3" if v3 else "HYBRID_VOLUME_V2", "multi_volume.apply_horizons",
                 **facts, as_of=config.as_of.isoformat(), block=blocks + 1, phase=intent.phase,
                 reliable=reliable, reference=old, minutes=target, allowance=allowance,
                 long_limit=long_limit, previous=previous_long.get(sport) if is_long else None,

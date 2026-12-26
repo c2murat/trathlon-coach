@@ -23,8 +23,8 @@ export function PlanningEvaluationPanel({client,previewId,fingerprint,athleteId}
   try{const value=await client.planningPreviewEvaluation(previewId,week);if(run===generation.current){setResult(value.fingerprint&&value.fingerprint!==fingerprint?failed:value);if(!week&&value.summary)setSelected(value.summary.week_starts[0]??"")}}
   catch{if(run===generation.current)setResult(failed)}finally{if(run===generation.current){requestLock.current=false;setBusy(false)}}};
  if(!result)return null;
- const policies:Record<string,string>={LEGACY:"Clásica",HYBRID_VOLUME_V1:"Híbrida V1",HYBRID_VOLUME_V2:"Multiventana V2",HYBRID_VOLUME_V3:"Continuidad V3"};
- const policy=result.server_policy?<p>Volumen de esta vista previa · <strong>{policies[result.stored_policy??""]??"Sin evidencia conservada"}</strong>. Configuración actual del servidor · {policies[result.server_policy]??"Desconocida"}.</p>:null;
+ const policies:Record<string,string>={LEGACY:"Clásica",HYBRID_VOLUME_V1:"Híbrida V1",HYBRID_VOLUME_V2:"Multiventana V2",HYBRID_VOLUME_V3:"Continuidad V3",HYBRID_VOLUME_V4:"Progresión V4"};
+ const policy=result.server_policy?<p>Volumen de esta vista previa · <strong>{policies[result.stored_policy??""]??"Sin evidencia conservada"}</strong>. {result.automatic_frequency&&"La frecuencia automática utiliza la regla clásica. "}Configuración actual del servidor · {policies[result.server_policy]??"Desconocida"}.</p>:null;
  if(result.status==="DISABLED")return policy;
  const summary=result.summary,week=result.week;
  const quality:Record<string,string>={LOW:"Baja",MEDIUM:"Media",UNAVAILABLE:"No disponible"};
@@ -47,6 +47,7 @@ export function PlanningEvaluationPanel({client,previewId,fingerprint,athleteId}
  {Boolean(week.duration_decisions?.length)&&<details>
   <summary>Por qué se proponen estas duraciones</summary>
   <p>Objetivos antes de distribuir las sesiones. El historial describe tiempo observado y no garantiza capacidad ni intensidad.</p>
+  {result.stored_policy==="HYBRID_VOLUME_V4"&&<p>La progresión es condicional. Compara las series, el trabajo y las recuperaciones con la última sesión prevista del mismo tipo. La adaptación se confirma con los entrenamientos realizados.</p>}
   <ol>{week.duration_decisions?.map((decision,index)=><li key={index}>
    <strong>{sessionLabel(decision.role)}</strong> {decision.explanation}
   </li>)}</ol>
