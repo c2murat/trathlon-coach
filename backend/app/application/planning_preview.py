@@ -115,7 +115,7 @@ class PlanningPreviewApplication:
         settings = get_settings()
         hybrid = settings.hybrid_volume_enabled
         options = {"history_observer": history.extend} if hybrid else {}
-        if hybrid and settings.hybrid_volume_policy in {"multi", "continuity", "progressive"}:
+        if hybrid and settings.hybrid_volume_policy in {"multi", "continuity", "progressive", "recovery"}:
             options["extended_history"] = True
         context = PlanningContextAssembler(
             self.session,
@@ -124,13 +124,28 @@ class PlanningPreviewApplication:
             manual_strength_algorithm_version="0.7e.1",
             training_status_algorithm_version="0.7f.1",
         ).assemble(request, include_capability=True, **options)
-        if hybrid and context.preferences.target_sessions_per_week is not None:
+        if hybrid and (context.preferences.target_sessions_per_week is not None or settings.hybrid_volume_policy == "recovery"):
             config = HybridVolumeConfig(**config.model_dump(), athlete_id=request.athlete_id,
                 as_of=request.planning_date, profiles=summarize_history(history, request.planning_date))
-            if settings.hybrid_volume_policy in {"multi", "continuity", "progressive"}:
+            if settings.hybrid_volume_policy in {"multi", "continuity", "progressive", "recovery"}:
                 from app.domains.planning.multi_volume import with_horizons
                 config = with_horizons(config, history, continuity=settings.hybrid_volume_policy == "continuity",
-                                       progressive=settings.hybrid_volume_policy == "progressive")
+                                       progressive=settings.hybrid_volume_policy == "progressive",
+                                       recovery=settings.hybrid_volume_policy == "recovery")
+                if settings.hybrid_volume_policy == "recovery":
+                    from datetime import timedelta
+                    from sqlalchemy import select as select_goal
+                    from app.db.models import CompetitionGoal
+                    from app.domains.planning.recovery import window
+                    rules = SeasonStructureConfig(version="V5", algorithm_version="V5")
+                    past = self.session.scalars(select_goal(CompetitionGoal).where(
+                        CompetitionGoal.athlete_profile_id == request.athlete_id,
+                        CompetitionGoal.status.in_(("active", "completed")),
+                        CompetitionGoal.event_date >= request.start_date - timedelta(days=rules.recovery_days_a),
+                        CompetitionGoal.event_date < request.start_date,
+                    ).order_by(CompetitionGoal.event_date, CompetitionGoal.id))
+                    config = config.model_copy(update={"protection": tuple(
+                        day for goal in past for day in window(context, goal, rules.recovery_days(goal.priority), config, history))})
         proposals = ExecutionAdaptationProposalAssembler(self.session).assemble(
             athlete_profile_id=request.athlete_id,
             as_of_date=request.planning_date,

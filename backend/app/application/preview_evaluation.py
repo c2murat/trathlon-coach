@@ -18,7 +18,7 @@ def configured_policy(settings):
     if not settings.hybrid_volume_enabled:
         return "LEGACY"
     return {"recent":"HYBRID_VOLUME_V1", "multi":"HYBRID_VOLUME_V2",
-            "continuity":"HYBRID_VOLUME_V3", "progressive":"HYBRID_VOLUME_V4"}[settings.hybrid_volume_policy]
+            "continuity":"HYBRID_VOLUME_V3", "progressive":"HYBRID_VOLUME_V4", "recovery":"HYBRID_VOLUME_V5"}[settings.hybrid_volume_policy]
 
 
 def stored_policy(row, evidence):
@@ -310,7 +310,7 @@ def duration_decisions(intent, artifact=None):
     seen = set()
     for session in intent.session_intents:
         for decision in session.progression.decisions:
-            if decision.code == "HYBRID_VOLUME_V4":
+            if decision.code in {"HYBRID_VOLUME_V4", "HYBRID_VOLUME_V5"}:
                 data = {v.name:v.value for v in decision.inputs}
                 yield {"role":session.role, "explanation":_projected_explanation(
                     data, session.sport not in seen, session, artifact, intent.week_start)}
@@ -344,6 +344,30 @@ def duration_decisions(intent, artifact=None):
 def _season_notes(artifact, week, intent):
     """Explain stored seasonal evidence, including cross-week recovery."""
     season = artifact.season_structure
+    if intent:
+        for reason in intent.frequency_reasons:
+            values = {v.name:v.value for v in reason.inputs}
+            if reason.code == "V5_CALENDAR":
+                if any(s.role.endswith("_RECOVERY") for s in intent.session_intents):
+                    yield "Los roles de recuperación se limitan al mínimo de duración y trabajo suave continuo, incluso en taper."
+                if intent.competition_sessions:
+                    yield "La separación mínima entre sesiones clave también protege la víspera de la competición."
+            if reason.code == "V5_PROTECTION":
+                option = "Solo bicicleta de recuperación suave si encaja." if values["active"] else "Descanso reservado."
+                basis = {"observed_day":"carga diaria observada", "projected":"proyección sin carga real",
+                         "unconfirmed":"participación sin confirmar", "completed_unknown_load":"carga incompleta"}[values["basis"]]
+                demand = {"unknown":"sin referencia", "within_history":"distancias dentro del historial",
+                          "above_history":"por encima del historial", "negative_form":"forma negativa"}[values["demand"]]
+                yield (f"Recuperación poscompetición {values['day']} tras {values['event']} ({values['priority']}). "
+                       f"{option} {basis} · {demand}.")
+            if reason.code == "V5_KEEP_MIX":
+                yield "Se conserva el reparto anterior. Un punto de reparto puede invertir el cambio y el historial no favorece la alternativa."
+            if reason.code == "V5_CHANGE_MIX":
+                yield f"Cambio de {values['loser']} a {values['winner']} por peso objetivo o frecuencia histórica."
+            if reason.code == "V5_RECOVERY_ROLE":
+                yield "La bicicleta de resistencia pasa a recuperación suave, sin activaciones y con duración mínima."
+            if reason.code == "V5_NO_REFILL":
+                yield "Se reduce la fuerza en taper sin sustituirla por otro deporte."
     if len(season.goals) < 2:
         return
     if intent:
@@ -351,7 +375,7 @@ def _season_notes(artifact, week, intent):
         if "CUSTOM_HABITUAL_FREQUENCIES" in reasons:
             yield ("Reparto personalizado por disciplina. Las semanas parciales y el límite "
                    "de fuerza en taper pueden modificar el reparto habitual.")
-        elif "ACTIVE_SPORT_SEED" in reasons:
+        elif "ACTIVE_SPORT_SEED" in reasons and ("V5_CALENDAR" not in reasons or intent.frequency_source != "legacy"):
             yield (f"Total elegido de {intent.requested_sessions} sesiones. El reparto por deporte es automático. "
                    "Se reserva fuerza y se priorizan los deportes según su peso entre los objetivos "
                    "pendientes y las sesiones ya previstas. Al pasar una prueba puede cambiar el reparto.")
@@ -475,6 +499,15 @@ def observe_preview(artifact, week_start: date | None = None, *, evidence=None):
         result["week"]["load_note"] += " Calidad baja o insuficiente: la tolerancia del 15 % no certifica equivalencia ni sobrecarga fisiológica."
     if legacy_load and legacy_load.within_tolerance is False:
         result["week"]["limitations"].append("El volumen prescrito y el presupuesto histórico no coinciden según la estimación vigente. Las duraciones siguen las políticas de volumen e historial; la asignación de puntos no ajusta automáticamente esos minutos.")
+    if intent and any(r.code.startswith("V5_") for r in intent.frequency_reasons) and week_start in structural:
+        omissions = {
+            "NO_FEASIBLE_DAY_WITH_RECOVERY_AND_AVAILABILITY": "sin hueco compatible con recuperación, separación y disponibilidad",
+            "NO_FEASIBLE_DAY_FOR_DURATION_COMPATIBILITY_AND_AVAILABILITY": "sin hueco compatible con duración, separación y disponibilidad",
+            "WEEKLY_LIMIT_INCLUDING_COMPETITION": "la competición ocupa una plaza del máximo semanal",
+            "MAX_WEEKLY_SESSIONS": "máximo semanal alcanzado",
+        }
+        result["week"]["limitations"].extend(
+            f"Sin asignar {u.session.role} · {omissions.get(u.reason, u.reason)}" for u in structural[week_start].unplaced)
     result["week"]["limitations"].extend(_season_notes(artifact, week, intent))
     result["week"]["limitations"] = list(dict.fromkeys(result["week"]["limitations"]))
     if shadow is not None:

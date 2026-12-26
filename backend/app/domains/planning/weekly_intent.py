@@ -365,11 +365,14 @@ def build_weekly_intent(context, budget, baseline, config, needs, trace, previou
 
 def create_weekly_planning_intent(context, budget, baseline, config, previous_long, previous_dates,
                                   quality_exposure, quality_debt, quality_trace, historical_exposure, *, coherent_volume=False,
-                                  completed_blocks=0, block_week=0):
+                                  completed_blocks=0, block_week=0, previous_mix=None):
     """Own frequency/composition once; reuse legacy role/duration/allocation rules."""
     from app.domains.planning.session_planning import _frequency, _needs
     frequency_trace = {}
     counts = _frequency(context, budget, config, frequency_trace, constrain_capacity=False)
+    if previous_mix is not None and context.preferences.discipline_sessions_per_week is None:
+        from .recovery import stabilize
+        counts = stabilize(previous_mix, counts, budget, config, frequency_trace)
     before_exposure, before_debt = dict(quality_exposure), dict(quality_debt)
     trace = {}
     needs = _needs(context, budget, config, previous_long, quality_exposure, quality_debt,
@@ -470,7 +473,7 @@ def compare_weekly_intent(intent: WeeklyPlanningIntent, week) -> WeeklyIntentCom
         observations.append(ActualSessionObservation(intent_id=desired.intent_id, sport=actual.discipline,
             role=actual.session_type.value, date=actual.date, target_duration_minutes=actual.target_duration_minutes,
             allocated_load=actual.target_load, key_session=actual.key_session))
-        captured = next((v.value for d in desired.progression.decisions if d.code in {"HYBRID_VOLUME_V1", "HYBRID_VOLUME_V2", "HYBRID_VOLUME_V3", "HYBRID_VOLUME_V4"}
+        captured = next((v.value for d in desired.progression.decisions if d.code in {"HYBRID_VOLUME_V1", "HYBRID_VOLUME_V2", "HYBRID_VOLUME_V3", "HYBRID_VOLUME_V4", "HYBRID_VOLUME_V5"}
                          for v in d.inputs if v.name == "minutes"), desired.progression.final_legacy_minutes)
         if actual.target_duration_minutes != desired.target_duration_minutes or captured != desired.target_duration_minutes:
             issue("UNEXPLAINED_DURATION", "MISMATCH", "FINAL_DURATION_DIFFERS_FROM_CAPTURED_LEGACY_RULE", desired,

@@ -182,6 +182,10 @@ def _distribute_week(week, context, config, other_sessions=(), status_observer=N
 
     def valid(s, day):
         nonlocal domain_probes
+        if hasattr(config, "protection"):
+            from .recovery import permits
+            if not permits(config, day, s.session_type, s.target_duration_minutes, key=s.key_session, events=events):
+                return False
         if observed:
             domain_probes += 1
         slot = slots.get(day.weekday())
@@ -225,6 +229,8 @@ def _distribute_week(week, context, config, other_sessions=(), status_observer=N
             if _coordination is not None:
                 group += [s for s in _coordination.fixed if s.date == day]
             slot = slots.get(day.weekday())
+            if len(group) > 1 and any(p.day == day for p in getattr(config, "protection", ())):
+                return False
             if slot is None or len(group) > daily_capacity(context, slot, config) or sum(s.target_duration_minutes or 0 for s in group) > slot.available_minutes:
                 return False
             if compatible_doubles and any(pair_cost(a,b,context) is None for i,a in enumerate(group) for b in group[:i]):
@@ -248,6 +254,9 @@ def _distribute_week(week, context, config, other_sessions=(), status_observer=N
     occupants = {day: [] for day in days}
     capacities = {day: daily_capacity(context,slots[day.weekday()],config) for day in days if day.weekday() in slots}
 
+    for rule in getattr(config, "protection", ()):
+        if rule.day in capacities:
+            capacities[rule.day] = min(1, capacities[rule.day])
     if _evolution is not None:
         # Full date vectors bind to input indices: never merge different intents.
         seen = {}

@@ -69,6 +69,12 @@ export function PlanningPreferencesForm({
     <fieldset className="planning-preferences" disabled={disabled}>
       <legend>Disponibilidad y preferencias</legend>
       <label>Modo de planificación<select value={custom?"custom":"automatic"} onChange={event=>event.target.value==="automatic"?onChange({...value,discipline_sessions_per_week:null}):setFrequencies(Object.fromEntries(disciplines.map(sport=>[sport,sport==="strength"?value.strength_sessions_per_week:0])))}><option value="automatic">Automático</option><option value="custom">Frecuencias personalizadas</option></select></label>
+      <p aria-live="polite"><strong>{custom
+        ? `Reparto personalizado · ${value.target_sessions_per_week ?? 0} sesiones en total`
+        : value.target_sessions_per_week == null
+          ? "Total y reparto automáticos"
+          : `${value.target_sessions_per_week} sesiones en total · reparto automático por disciplina`}</strong></p>
+      {!custom && <p>El total incluye fuerza. Para fijar cuántas sesiones haces de cada deporte, elige Frecuencias personalizadas.</p>}
       <p>La frecuencia habitual incluye fuerza. Los máximos son límites obligatorios; el descanso y los días de largos son preferencias.</p>
       {custom&&<fieldset className="discipline-frequencies"><legend>Frecuencias habituales por disciplina</legend><div className="evaluation-grid">{disciplines.map(sport=><label key={sport} className={`frequency-sport frequency-sport--${sport}`}>{labels[sport]} habitual<input type="number" min="0" max={sport==="strength"?7:28} value={value.discipline_sessions_per_week?.[sport]??0} onChange={event=>setFrequencies({...value.discipline_sessions_per_week,[sport]:Number(event.target.value)})}/></label>)}</div><p>Total habitual: {value.target_sessions_per_week??0}. Se adapta al horizonte parcial y a las reglas de fase existentes; si no cabe, el preview debe explicar el conflicto.</p></fieldset>}
       <div className="availability-grid">

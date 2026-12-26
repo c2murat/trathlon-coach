@@ -7,7 +7,7 @@ from datetime import date
 
 from app.domains.planning.contracts import context_fingerprint
 from app.domains.planning.weekly_intent import prescriptions_by_intent
-from app.domains.planning.workout_builder import build_structured_workout, STRUCTURED_WORKOUT_SCHEMA_VERSION, ProgressiveWorkoutConfig
+from app.domains.planning.workout_builder import build_structured_workout, STRUCTURED_WORKOUT_SCHEMA_VERSION, ProgressiveWorkoutConfig, RecoveryWorkoutConfig
 
 
 def bind_legacy_draft_identity(draft, context, prescription, config):
@@ -43,9 +43,10 @@ class IntentWorkoutBuild:
                 raise ValueError("SESSION_INTENT_BUILT_TWICE")
             config = self.config
             for decision in session.progression.decisions:
-                if decision.code == "HYBRID_VOLUME_V4":
+                if decision.code in {"HYBRID_VOLUME_V4", "HYBRID_VOLUME_V5"}:
                     inputs = {v.name:v.value for v in decision.inputs}
-                    config = ProgressiveWorkoutConfig(**config.model_dump(),
+                    builder = RecoveryWorkoutConfig if decision.code == "HYBRID_VOLUME_V5" else ProgressiveWorkoutConfig
+                    config = builder(**config.model_dump(),
                         stage=inputs["stage"], steady_long=inputs["steady_long"])
             self.configs[session.intent_id] = config
             self.drafts[session.intent_id] = build_structured_workout(self.context, prescription, config)

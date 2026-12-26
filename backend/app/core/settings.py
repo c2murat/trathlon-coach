@@ -28,7 +28,7 @@ class Settings(BaseSettings):
     log_level: str = "info"
     planning_evaluation_enabled: bool = False
     hybrid_volume_enabled: bool = False
-    hybrid_volume_policy: Literal["recent", "multi", "continuity", "progressive"] = "recent"
+    hybrid_volume_policy: Literal["recent", "multi", "continuity", "progressive", "recovery"] = "recent"
     frontend_origins: str | None = Field(default=None, validation_alias="FRONTEND_ORIGINS")
     frontend_origin: str = Field(
         default="http://127.0.0.1:5173",

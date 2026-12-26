@@ -161,6 +161,10 @@ class ProgressiveWorkoutConfig(WorkoutBuilderConfig):
     steady_long: bool
 
 
+class RecoveryWorkoutConfig(ProgressiveWorkoutConfig):
+    policy: str = "HYBRID_VOLUME_V5"
+
+
 class StructuredWorkoutValidationIssue(FrozenModel):
     code: str
     context: dict[str, str | int | bool | None] = Field(default_factory=dict)
@@ -398,6 +402,11 @@ def _time_endurance_steps(context, session, config, total, progression):
     aerobic = _target_for_step(context, session, config, "work", work_family)
     warmup = min(900, max(300, total // 8)); cooldown = min(600, max(300, total // 12))
     middle = total - warmup - cooldown
+    if (isinstance(config, RecoveryWorkoutConfig) and session.phase.value == "RECOVERY"
+            and session.session_type.name.endswith("RECOVERY")):
+        return (_step("warmup", warmup, warmup_target),
+                _step("work", middle, aerobic, title="Recuperación continua suave"),
+                _step("cooldown", cooldown, cooldown_target))
     if session.phase.value == "TAPER" and session.discipline in {"running", "cycling"}:
         if session.discipline == "cycling":
             repeats, work, recovery, activation_family = 3, 60, 180, "threshold"

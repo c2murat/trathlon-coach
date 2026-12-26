@@ -63,12 +63,13 @@ def _continuity(observations):
                        for i,v in sorted(buckets.items())))
 
 
-def with_horizons(config, rows, *, continuity=False, progressive=False):
+def with_horizons(config, rows, *, continuity=False, progressive=False, recovery=False):
     """Keep complete seven-day buckets anchored to the day before planning.
 
     The oldest partial bucket in each window is excluded from weekly comparisons.
     No synthetic zero for a bucket with no usable records.
     """
+    progressive = progressive or recovery
     continuity = continuity or progressive
     horizons = []
     for profile in config.profiles:
@@ -91,6 +92,9 @@ def with_horizons(config, rows, *, continuity=False, progressive=False):
             WeekSample(age=end, minutes=sum(values), longest=max(values), frequency=len(values))
             for end, values in sorted(buckets.items()))))
     config_type = ProgressiveVolumeConfig if progressive else MultiVolumeConfig
+    if recovery:
+        from .recovery import RecoveryConfig
+        config_type = RecoveryConfig
     return config_type(**config.model_dump(), horizons=tuple(horizons))
 
 
@@ -308,8 +312,10 @@ def apply_horizons(context, budget, intent, config, previous_long, blocks, block
                 trace = trace.model_copy(update={"cap_minutes": permissions[i].progression.cap_minutes})
             if is_long and trace.cap_minutes is not None:
                 target = min(target, trace.cap_minutes)
-            decision = reason("HYBRID_VOLUME_V4" if v4 else "HYBRID_VOLUME_V3" if v3 else "HYBRID_VOLUME_V2", "multi_volume.apply_horizons",
-                **facts, as_of=config.as_of.isoformat(), block=blocks + 1, phase=intent.phase,
+            if getattr(config, "policy", None) == "HYBRID_VOLUME_V5" and s.role.endswith("_RECOVERY"):
+                target = config.minimum_session_minutes
+            decision = reason(config.policy if v4 else "HYBRID_VOLUME_V3" if v3 else "HYBRID_VOLUME_V2", "multi_volume.apply_horizons",
+                **facts, as_of=config.as_of.isoformat(), block=blocks + 1, phase=s.phase if getattr(config, "policy", None) == "HYBRID_VOLUME_V5" else intent.phase,
                 reliable=reliable, reference=old, minutes=target, allowance=allowance,
                 long_limit=long_limit, previous=previous_long.get(sport) if is_long else None,
                 deload=deload, protected=not normal, minimum=floor,

@@ -353,6 +353,14 @@ def _explicit_frequency(context, budget, config, shadow_trace=None, *, constrain
             raise error
         # Habitual composition, with the existing horizon/strength phase rules.
         # Largest remainder prorates the requested counts, not load or physiology.
+        if (hasattr(config, "protection") and budget.dominant_phase is SeasonPhase.TAPER
+                and requested.get("strength", 0) > 1):
+            adjusted = prefs.target_sessions_per_week - requested["strength"] + 1
+            desired = ceil(adjusted * budget.available_days_in_horizon / 7)
+            total = min(total, desired)
+            if shadow_trace is not None:
+                shadow_trace.update(phase_adjusted_sessions=adjusted, horizon_adjusted_sessions=desired)
+            _shadow_reason(shadow_trace, "V5_NO_REFILL", "session_planning._explicit_frequency", total=total)
         remaining = total - counts["strength"]
         weight = sum(requested.get(s, 0) for s in active_names)
         quotas = {s: Decimal(remaining) * requested[s] / weight for s in active_names} if weight else {}
@@ -634,6 +642,8 @@ def _duration(context, budget, discipline, session_type, config, previous_long, 
         _shadow_reason(trace, "NO_USABLE_SPORT_HISTORY_CONFIG_DEFAULT", "session_planning._duration", default=value)
     if session_type.name.endswith("RECOVERY"):
         value = max(config.minimum_session_minutes, int(value * 0.7))
+        if hasattr(config, "protection"):
+            value = config.minimum_session_minutes
         _shadow_reason(trace, "RECOVERY_DURATION_FACTOR_AND_FLOOR", "session_planning._duration",
                        factor=Decimal("0.7"), floor=config.minimum_session_minutes, final=value)
     return _finish_duration_trace(shadow_trace_out, trace, value)
@@ -725,7 +735,7 @@ def _needs(context, budget, config, previous_long, quality_exposure=None, qualit
         ))
     # The global slot stays unique. In development and race preparation
     # prioritise deferred opportunities before the existing stimulus tiebreak.
-    progressive_quality = (getattr(config, "policy", None) == "HYBRID_VOLUME_V4"
+    progressive_quality = (getattr(config, "policy", None) in {"HYBRID_VOLUME_V4", "HYBRID_VOLUME_V5"}
                            and context.quality_exposure is not None
                            and budget.dominant_phase in {SeasonPhase.BUILD, SeasonPhase.SPECIFIC})
     if progressive_quality:
@@ -752,7 +762,7 @@ def _needs(context, budget, config, previous_long, quality_exposure=None, qualit
                 reason=(("DEFERRED_OPPORTUNITY_THEN_STIMULUS" if progressive_quality else
                          "LOWEST_STIMULUS_EXPOSURE_THEN_DEBT_DISCIPLINE_SHARE")
                         if discipline == selected_quality else "GLOBAL_QUALITY_SLOT_AWARDED_TO_OTHER_DISCIPLINE"),
-                algorithm_version="HYBRID_VOLUME_V4" if progressive_quality else QUALITY_SELECTION_VERSION,
+                algorithm_version=config.policy if progressive_quality else QUALITY_SELECTION_VERSION,
                 base_session_type=base_type, quality_capable=True,
                 quality_candidate_type=session_type,
                 cold_start=cold_start[discipline],
@@ -785,6 +795,20 @@ def _needs(context, budget, config, previous_long, quality_exposure=None, qualit
             non_long_key_count += int(key and not structural_long)
             effective.append(session_type)
         effective_sequences[discipline] = effective
+    if hasattr(config, "protection"):
+        from .recovery import permits
+        trace = shadow_trace["frequency"] if shadow_trace is not None else None
+        _shadow_reason(trace, "V5_CALENDAR", "recovery.protect")
+        for rule in config.protection:
+            if not budget.week_start <= rule.day <= budget.week_end:
+                continue
+            active = permits(config, rule.day, SessionType.BIKE_RECOVERY, config.minimum_session_minutes)
+            _shadow_reason(trace, "V5_PROTECTION", "recovery.window", day=str(rule.day), event=str(rule.event),
+                           priority=rule.priority, demand=rule.demand, basis=rule.source, active=active)
+            bikes = effective_sequences["cycling"]
+            if active and SessionType.BIKE_ENDURANCE in bikes and SessionType.BIKE_RECOVERY not in bikes:
+                bikes[bikes.index(SessionType.BIKE_ENDURANCE)] = SessionType.BIKE_RECOVERY
+                _shadow_reason(trace, "V5_RECOVERY_ROLE", "recovery.window", day=str(rule.day))
     for discipline in ("running", "cycling", "swimming", "strength"):
         types = effective_sequences[discipline]
         allocation = discipline_map.get(discipline)
@@ -811,7 +835,9 @@ def _needs(context, budget, config, previous_long, quality_exposure=None, qualit
                 _duration(context, budget, discipline, promoted_bases.get((discipline, index), session_type), config, previous_long,
                           shadow_trace["durations"] if shadow_trace is not None else None),
                 allocation.target_share if allocation else None, loads[index],
-                tuple(item.competition_goal_id for item in context.goals), budget.dominant_phase,
+                tuple(item.competition_goal_id for item in context.goals),
+                SeasonPhase.RECOVERY if hasattr(config, "protection") and session_type.name.endswith("RECOVERY")
+                else budget.dominant_phase,
             ))
     return needs
 
@@ -857,7 +883,13 @@ def _place(context, budget, needs, occupied, config, previous_long_dates, *, out
         preferred = context.preferences.preferred_long_run_day if need.session_type is SessionType.RUN_LONG else context.preferences.preferred_long_bike_day if need.session_type is SessionType.BIKE_LONG else None
         for use_compatible_double in ((False, True) if explicit_doubles(context) else (False,)):
             for day, slot in _slots(context, budget):
+                if hasattr(config, "protection"):
+                    from .recovery import permits
+                    if not permits(config, day, need.session_type, need.duration, key=need.key, events=competition_dates):
+                        continue
                 if day in occupied or slot is None or slot.available_minutes <= 0 or slot.max_sessions <= 0:
+                    continue
+                if any(p.day == day for p in getattr(config, "protection", ())) and used_count.get(day):
                     continue
                 max_count = min(slot.max_sessions, context.preferences.max_sessions_per_day)
                 if use_compatible_double:
@@ -888,7 +920,10 @@ def _place(context, budget, needs, occupied, config, previous_long_dates, *, out
             candidates = fallback_candidates
         if not candidates:
             if outcome is not None:
-                outcome[ordinals[id(need)]] = "NO_FEASIBLE_DAY_FOR_DURATION_COMPATIBILITY_AND_AVAILABILITY"
+                protected = any(p.day in horizon_days for p in getattr(config, "protection", ()))
+                outcome[ordinals[id(need)]] = (
+                    "NO_FEASIBLE_DAY_WITH_RECOVERY_AND_AVAILABILITY" if protected
+                    else "NO_FEASIBLE_DAY_FOR_DURATION_COMPATIBILITY_AND_AVAILABILITY")
             warnings.append(PlanningWarning(code="WEEKLY_SESSION_LIMIT_REACHED" if need.optional else "SESSION_PLACEMENT_CONSTRAINT", context={"discipline": need.discipline, "session_type": need.session_type.value}))
             continue
         score, day, preferred_used, gap = sorted(candidates, key=lambda item: (-item[0], item[1], need.session_type.value, need.discipline))[0]
@@ -1045,6 +1080,11 @@ def build_session_plan(context: PlanningContext, season: SeasonStructure, budget
         historical_exposure[signal.discipline] = historical_exposure.get(signal.discipline, Decimal(0)) + signal.weighted_exposure
     weeks = []; plan_warnings = []; previous_long = {}; previous_long_dates = {}
     structures = {}
+    previous_mix = None
+    if hasattr(config, "protection"):
+        from .recovery import protect
+        config = protect(context, season, config)
+        previous_mix = {}
     owns_structure = structural_intent and context.preferences.target_sessions_per_week is not None
     quality_exposure = dict(historical_exposure); quality_debt = {}
     block_week = 0
@@ -1057,7 +1097,7 @@ def build_session_plan(context: PlanningContext, season: SeasonStructure, budget
             intent = create_weekly_planning_intent(
                 context, budget, budgets.baseline, config, previous_long, previous_long_dates,
                 quality_exposure, quality_debt, quality_trace, historical_exposure, coherent_volume=coherent_volume,
-                completed_blocks=completed_blocks, block_week=block_week,
+                completed_blocks=completed_blocks, block_week=block_week, previous_mix=previous_mix,
             )
             if any(a.code == "DELOAD" for a in budget.adjustments):
                 completed_blocks += 1
@@ -1088,10 +1128,10 @@ def build_session_plan(context: PlanningContext, season: SeasonStructure, budget
             sessions, warnings = _place(context, budget, needs, {s.date for s in competitions}, config, previous_long_dates)
         sessions = tuple(sorted((*competitions, *sessions), key=lambda item: (item.date, item.session_type.value, item.discipline)))
         suppress_embedded = set()
-        if owns_structure and getattr(config, "policy", None) == "HYBRID_VOLUME_V4":
+        if owns_structure and getattr(config, "policy", None) in {"HYBRID_VOLUME_V4", "HYBRID_VOLUME_V5"}:
             suppress_embedded = {s.sport for s in intent.session_intents if any(
                 v.name == "steady_long" and v.value is True for d in s.progression.decisions
-                if d.code == "HYBRID_VOLUME_V4" for v in d.inputs)}
+                if d.code in {"HYBRID_VOLUME_V4", "HYBRID_VOLUME_V5"} for v in d.inputs)}
         for session in sessions:
             if session.session_type in {SessionType.RUN_LONG, SessionType.BIKE_LONG}:
                 previous_long[session.discipline] = session.target_duration_minutes
@@ -1229,6 +1269,14 @@ def build_session_plan(context: PlanningContext, season: SeasonStructure, budget
         else:
             weeks[index] = distribute_week(week, context, config, other_sessions)
     from app.domains.planning.calendar_coordination import observe_generated_horizon
+    if hasattr(config, "protection"):
+        from .recovery import permits
+        for week in weeks:
+            for s in week.sessions:
+                if s.discipline != "competition" and not permits(
+                        config, s.date, s.session_type, s.target_duration_minutes,
+                        key=s.key_session, events=(g.event_date for g in context.goals)):
+                    raise ValueError("POST_COMPETITION_CALENDAR_VIOLATION")
     observe_generated_horizon(tuple(weeks), context, config)
     if owns_structure or (context.preferences.target_sessions_per_week is not None and original_calendar != calendar(weeks)):
         plan_warnings = [warning for week in weeks for warning in week.warnings]
