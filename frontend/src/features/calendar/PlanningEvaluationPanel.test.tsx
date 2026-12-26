@@ -13,6 +13,11 @@ const clientWith=(...values:PreviewEvaluation[])=>({planningPreviewEvaluation:vi
 function show(client:ApiClient){return render(<PlanningEvaluationPanel client={client} previewId="p" fingerprint="fp" athleteId="a"/>)}
 
 describe("optional preview observation",()=>{
+ it("separates recorded and current volume even without evaluation",async()=>{
+  show(clientWith({...available,status:"DISABLED",stored_policy:"HYBRID_VOLUME_V1",server_policy:"HYBRID_VOLUME_V3"}));
+  expect(await screen.findByText("Híbrida V1")).toBeVisible();
+  expect(screen.getByText(/Configuración actual del servidor/)).toHaveTextContent("Continuidad V3");
+ });
  it("shows recorded duration decisions for the selected week",async()=>{
   show(clientWith(available,summary,{...weekly,week:{...weekly.week!,duration_decisions:[
    {role:"RUN_EASY",explanation:"Referencia de esta semana 45 min → objetivo 52 min."}

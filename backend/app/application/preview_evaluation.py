@@ -14,7 +14,30 @@ from app.domains.planning.load_outcome import reconcile_load
 from app.domains.planning.unified_diagnostics import generate_unified_diagnostics
 
 
-def capture_preview_evidence(artifact, shadow, drafts=None):
+def configured_policy(settings):
+    if not settings.hybrid_volume_enabled:
+        return "LEGACY"
+    return {"recent":"HYBRID_VOLUME_V1", "multi":"HYBRID_VOLUME_V2",
+            "continuity":"HYBRID_VOLUME_V3"}[settings.hybrid_volume_policy]
+
+
+def stored_policy(row, evidence):
+    if (evidence and evidence.get("artifact_fingerprint") == row.artifact_fingerprint
+            and evidence.get("athlete_id") == str(row.athlete_profile_id)
+            and "policy" in evidence
+            and context_fingerprint({k:v for k,v in evidence.items() if k != "snapshot"}) == evidence.get("snapshot")):
+        return evidence["policy"]
+    structure = row.artifact.get("structural_planning")
+    if structure:
+        for week in structure["weeks"]:
+            for session in week["intent"]["session_intents"]:
+                for decision in session["progression"]["decisions"]:
+                    if decision["code"].startswith("HYBRID_VOLUME_"):
+                        return decision["code"]
+    return None
+
+
+def capture_preview_evidence(artifact, shadow, drafts=None, *, policy=None):
     """Called by the generating producer only; never backfills an old preview."""
     if (shadow.athlete_id, shadow.context_fingerprint, shadow.plan_fingerprint) != (artifact.athlete_id, artifact.context_fingerprint, artifact.session_plan.fingerprint):
         raise ValueError("CAPTURE_SCOPE_MISMATCH")
@@ -42,6 +65,8 @@ def capture_preview_evidence(artifact, shadow, drafts=None):
     data = {"version":1,"athlete_id":str(artifact.athlete_id),"artifact_fingerprint":artifact.fingerprint,
         "context_fingerprint":artifact.context_fingerprint,"plan_fingerprint":artifact.session_plan.fingerprint,
         "intent_report":shadow.model_dump(mode="json"),"weeks":captures}
+    if policy:
+        data["policy"] = policy
     return {**data,"snapshot":context_fingerprint(data)}
 
 
@@ -110,7 +135,7 @@ def _multi_explanation(data, first):
         if data["actual_count"] < data["requested"]:
             parts.append("Se reserva el tiempo de las sesiones omitidas por fase o calendario.")
         if not data["reliable"]:
-            parts.append("Sin continuidad reciente suficiente. La experiencia anterior no acredita capacidad actual.")
+            parts.append("Sin continuidad reciente suficiente. Se usa la duración clásica. La experiencia anterior no acredita capacidad actual.")
         else:
             parts.append(f"Bloque {data['block']} · referencia semanal de {data['allowance']} min.")
             if data["conflict"]:
@@ -141,6 +166,47 @@ def _multi_explanation(data, first):
     return f"{data['reference']} → {data['minutes']} min. " + " ".join(parts)
 
 
+def continuity_explanation(d, first):
+    messages = {
+        "UNKNOWN":"Sin registros utilizables en un año. Solo se reserva el mínimo del plan.",
+        "STALE":"Más de cuatro semanas sin registros. Capacidad actual incierta, se reserva el mínimo.",
+        "SPARSE":"Pocas semanas observadas. Se limita el volumen a lo observado recientemente.",
+        "RETURN":"Registros tras una pausa de más de cuatro semanas. Se limita el regreso a la última semana y la mediana.",
+        "GAP":"Faltan registros esta semana. Se conserva la referencia anterior sin añadir progresión.",
+        "DIVERGENT":"El volumen reciente supera las semanas comparables. Se suspende el aumento.",
+        "STABLE":"Hay continuidad reciente. Solo se progresa entre bloques con semanas comparables.",
+    }
+    parts = []
+    if first:
+        counts = " / ".join(str(d[f"days{n}"]) for n in (7,28,90,180,365))
+        parts.extend([messages[d["state"]], f"Actividades en 7, 28, 90, 180 y 365 días respectivamente · {counts}."])
+        if d["last"]:
+            parts.append(f"Último registro hace {d['last']} días. {d['anchored_active']} de las cuatro semanas hasta ese día con actividad.")
+        if d["anchored_active"] == 1 and d["state"] != "STALE":
+            parts.append("Una única semana no establece una duración habitual. Solo se reserva el mínimo.")
+        if d["time_only"]:
+            parts.append(f"{d['time_only']} registros sin distancia solo aportan tiempo.")
+        parts.append(f"Referencia semanal de {d['allowance']} min. Se reservan {d['minimum']} min por sesión habitual.")
+        if d["conflict"]:
+            parts.append("Conflicto entre frecuencia y volumen observado. Los mínimos superan la referencia.")
+        if d["deload"] or d["protected"]:
+            parts.append("Se mantienen los límites de descarga, fase y calendario.")
+        elif d["supported"] is not None:
+            parts.append(f"Referencia de semanas comparables para progresar · {d['supported']} min.")
+        else:
+            parts.append("No hay suficientes semanas comparables para aumentar el volumen.")
+    if d["previous"]:
+        verb = "Sube" if d["minutes"] > d["previous"] else "Baja" if d["minutes"] < d["previous"] else "Se mantiene"
+        parts.append(f"{verb} respecto al largo anterior de {d['previous']} min.")
+    if d["minutes"] < d["reference"]:
+        parts.append("Limita el reparto del tiempo observado entre las sesiones.")
+    elif d["minutes"] > d["reference"]:
+        parts.append("La frecuencia y la duración observadas permiten ampliar el rol.")
+    else:
+        parts.append("Se conserva la propuesta del rol dentro de los límites semanales.")
+    return f"{d['reference']} → {d['minutes']} min. " + " ".join(parts)
+
+
 def duration_decisions(intent):
     """Render captured decisions only. Never infer history from the final workout."""
     messages = {
@@ -160,6 +226,11 @@ def duration_decisions(intent):
     seen = set()
     for session in intent.session_intents:
         for decision in session.progression.decisions:
+            if decision.code == "HYBRID_VOLUME_V3":
+                data = {v.name: v.value for v in decision.inputs}
+                yield {"role": session.role, "explanation": continuity_explanation(data, session.sport not in seen)}
+                seen.add(session.sport)
+                continue
             if decision.code == "HYBRID_VOLUME_V2":
                 data = {v.name: v.value for v in decision.inputs}
                 yield {"role": session.role, "explanation": _multi_explanation(data, session.sport not in seen)}
@@ -250,10 +321,30 @@ def observe_preview(artifact, week_start: date | None = None, *, evidence=None):
         "load_note":"La estimación procede del entrenamiento prescrito, no de actividad realizada. Conserva la incertidumbre del método."})
     if intent and (decisions := list(duration_decisions(intent))):
         result["week"]["duration_decisions"] = decisions
+    if legacy_load:
+        for entry in legacy_load.sessions:
+            if entry.prescribed_load_estimate.coverage == "PARTIAL":
+                result["week"]["limitations"].append(
+                    "Estimación parcial. Hay tramos sin referencia completa de intensidad.")
+    for pair in artifact.sessions:
+        if pair.prescription.weekly_budget_start != week_start:
+            continue
+        if (pair.prescription.session_type.value in {"BIKE_TEMPO", "BIKE_THRESHOLD", "BIKE_INTERVAL",
+                "RUN_TEMPO", "RUN_THRESHOLD", "RUN_INTERVAL"} and pair.workout.definition
+                and any(node.kind != "repeat" and node.phase == "warmup" and node.target
+                        and node.target.metric == "none" for node in pair.workout.definition.steps)):
+            result["week"]["limitations"].append(
+                "El tiempo disponible exige una versión corta del trabajo de calidad. "
+                "La plantilla completa no cabe y algunos tramos solo indican duración.")
+        if any(
+                w.code.value == "WORKOUT_TEMPLATE_MINIMUM_CONSTRAINT" for w in pair.workout.warnings):
+            result["week"]["limitations"].append(
+                "La plantilla completa no cabe en el tiempo disponible.")
     if legacy_load and legacy_load.quality != "MEDIUM":
         result["week"]["load_note"] += " Calidad baja o insuficiente: la tolerancia del 15 % no certifica equivalencia ni sobrecarga fisiológica."
     if legacy_load and legacy_load.within_tolerance is False:
         result["week"]["limitations"].append("El volumen prescrito y el presupuesto histórico no coinciden según la estimación vigente. Las duraciones siguen las políticas de volumen e historial; la asignación de puntos no ajusta automáticamente esos minutos.")
+    result["week"]["limitations"] = list(dict.fromkeys(result["week"]["limitations"]))
     if shadow is not None:
         result["week"]["unassigned"]=evidence["weeks"][week_start.isoformat()]["unassigned"]
         result["week"]["constructed"]=sum(r.workout.buildable for r in inventories[week_start].records)

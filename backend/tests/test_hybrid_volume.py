@@ -46,14 +46,14 @@ def scenario(count=9, run_day=5):
     return ctx.model_copy(update={"fingerprint": context_fingerprint(ctx.model_dump(exclude={"fingerprint"}))}), rows
 
 
-def compare_input(ctx, rows=None, *, multi=False):
+def compare_input(ctx, rows=None, *, multi=False, continuity=False):
     season, budgets, config = inputs(ctx)
     if rows is not None:
         config = HybridVolumeConfig(**config.model_dump(), athlete_id=ctx.request.athlete_id,
             as_of=ctx.request.planning_date, profiles=summarize_history(rows, ctx.request.planning_date))
-        if multi:
+        if multi or continuity:
             from app.domains.planning.multi_volume import with_horizons
-            config = with_horizons(config, rows)
+            config = with_horizons(config, rows, continuity=continuity)
     content = IntentWorkoutBuild(ctx, WorkoutBuilderConfig(version="test", algorithm_version="test"))
     plan, shadow, structure = build_session_plan_with_intent(ctx, season, budgets, config,
         workout_observer=content.prepare, coherent_volume=True)

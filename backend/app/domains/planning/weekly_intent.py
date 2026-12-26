@@ -470,7 +470,7 @@ def compare_weekly_intent(intent: WeeklyPlanningIntent, week) -> WeeklyIntentCom
         observations.append(ActualSessionObservation(intent_id=desired.intent_id, sport=actual.discipline,
             role=actual.session_type.value, date=actual.date, target_duration_minutes=actual.target_duration_minutes,
             allocated_load=actual.target_load, key_session=actual.key_session))
-        captured = next((v.value for d in desired.progression.decisions if d.code in {"HYBRID_VOLUME_V1", "HYBRID_VOLUME_V2"}
+        captured = next((v.value for d in desired.progression.decisions if d.code in {"HYBRID_VOLUME_V1", "HYBRID_VOLUME_V2", "HYBRID_VOLUME_V3"}
                          for v in d.inputs if v.name == "minutes"), desired.progression.final_legacy_minutes)
         if actual.target_duration_minutes != desired.target_duration_minutes or captured != desired.target_duration_minutes:
             issue("UNEXPLAINED_DURATION", "MISMATCH", "FINAL_DURATION_DIFFERS_FROM_CAPTURED_LEGACY_RULE", desired,

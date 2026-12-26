@@ -1,5 +1,5 @@
-"""V2 of the optional volume policy. All inputs are scoped to one planning request."""
-from statistics import median_low
+"""V2 and V3 of the optional volume policy. All inputs are scoped to one planning request."""
+from statistics import median, median_low
 
 from .contracts import FrozenModel
 from .hybrid_volume import HybridVolumeConfig, individualize
@@ -22,7 +22,38 @@ class MultiVolumeConfig(HybridVolumeConfig):
     horizons: tuple[Horizon, ...]
 
 
-def with_horizons(config, rows):
+class ContinuityHorizon(Horizon):
+    last: int | None
+    gap_before_return: bool
+    time_only: int
+    counts: tuple[int, ...]
+    anchored: tuple[WeekSample, ...]
+
+
+def _continuity(observations):
+    # Anchor on the last completed activity. A quiet day cannot rotate a
+    # large session into another bucket or remove a low-volume week.
+    ages = sorted({age for age, _, _ in observations})
+    last = ages[0] if ages else None
+    buckets = {}
+    returning = False
+    for a, b in zip(ages, ages[1:]):
+        if a - last >= 28:
+            break
+        if b - a > 28:
+            returning = True
+            break
+    for age, minutes, _ in observations:
+        if age - last < 28:
+            buckets.setdefault((age - last)//7, []).append(minutes)
+    return dict(last=last, gap_before_return=returning,
+        time_only=sum(missing for age, _, missing in observations if age - last < 28),
+        counts=tuple(sum(age <= n for age, _, _ in observations) for n in (7,28,90,180,365)),
+        anchored=tuple(WeekSample(age=(i+1)*7, minutes=sum(v), longest=max(v), frequency=len(v))
+                       for i,v in sorted(buckets.items())))
+
+
+def with_horizons(config, rows, *, continuity=False):
     """Keep complete seven-day buckets anchored to the day before planning.
 
     The oldest partial bucket in each window is excluded from weekly comparisons.
@@ -31,14 +62,21 @@ def with_horizons(config, rows):
     horizons = []
     for profile in config.profiles:
         buckets = {}
+        observations = []
         for r in rows:
             age = (config.as_of - r.local_date).days
+            missing = r.distance is None or r.distance == 0
             if (r.sport == profile.sport and 1 <= age <= 365 and not r.commute
-                    and r.duration and r.duration >= 60 and r.distance and r.distance > 0):
+                    and r.duration and r.duration >= 60 and (
+                        (r.distance and r.distance > 0) or
+                        (continuity and profile.sport == "cycling" and missing))):
+                observations.append((age, int(r.duration // 60), missing))
                 end = ((age - 1) // 7 + 1) * 7
                 if end <= 365:
                     buckets.setdefault(end, []).append(int(r.duration // 60))
-        horizons.append(Horizon(sport=profile.sport, weeks=tuple(
+        model = ContinuityHorizon if continuity else Horizon
+        extra = _continuity(observations) if continuity else {}
+        horizons.append(model(sport=profile.sport, **extra, weeks=tuple(
             WeekSample(age=end, minutes=sum(values), longest=max(values), frequency=len(values))
             for end, values in sorted(buckets.items()))))
     return MultiVolumeConfig(**config.model_dump(), horizons=tuple(horizons))
@@ -75,6 +113,43 @@ def _evidence(horizon, count):
         older=_median(older, "minutes"),
         supported=min((_median(group, "minutes") for group in support), default=None),
         supported_long=min((_median(group, "longest") for group in support), default=None))
+
+
+def continuity_bounds(horizon, facts, floor):
+    weeks = horizon.anchored
+    last = horizon.last
+    weekly = _median(weeks, "minutes")
+    longest = _median(weeks, "longest")
+    # With all four weeks represented, both central observations have
+    # independent support on either side. Use both, excluding the extremes.
+    if len(weeks) == 4:
+        weekly = int(median(w.minutes for w in weeks))
+        longest = int(median(w.longest for w in weeks))
+    count = facts["requested"]
+    if last is None:
+        state = "UNKNOWN"
+    elif last > 28:
+        state = "STALE"
+    elif len(weeks) < 3:
+        state = "RETURN" if horizon.gap_before_return else "SPARSE"
+    elif last > 7:
+        state = "GAP"
+    elif facts["supported"] is not None and weekly > facts["supported"]:
+        state = "DIVERGENT"
+    else:
+        state = "STABLE"
+    # Insufficient observations cannot justify restoring a larger default.
+    if state in {"UNKNOWN", "STALE"}:
+        weekly, longest = floor * count, floor
+    elif len(weeks) == 1:
+        # A single outing cannot establish a typical long or weekly total.
+        weekly, longest = floor * count, floor
+    elif state in {"RETURN", "SPARSE"}:
+        weekly = min(weekly, weeks[0].minutes)
+        longest = min(longest, weeks[0].longest)
+    return dict(state=state, last=last, time_only=horizon.time_only,
+                anchored_active=len(weeks), anchored_weekly=weekly, anchored_long=longest,
+                **{f"days{n}":v for n,v in zip((7,28,90,180,365),horizon.counts)})
 
 
 def _split(sessions, allowance, long_limit, floor, habitual):
@@ -129,10 +204,20 @@ def apply_horizons(context, budget, intent, config, previous_long, blocks):
         floor = config.minimum_session_minutes
         allowance = facts["weekly"]
         long_limit = facts["long"]
+        v3 = isinstance(horizon, ContinuityHorizon)
+        if v3:
+            bounds = continuity_bounds(horizon, facts, floor)
+            facts.update(bounds)
+            allowance, long_limit = bounds["anchored_weekly"], bounds["anchored_long"]
+            reliable = True
+            # A missing week freezes growth, including old V1 permissions.
+            if bounds["state"] != "STABLE":
+                group = [result[i] for i in indices]
         if reliable:
             # A completed loading block provides at most one existing discipline
             # step. The history ceiling is never extrapolated into the future.
-            if facts["supported"] is not None and (loading or deload):
+            if (facts["supported"] is not None and (loading or deload)
+                    and (not v3 or facts["state"] == "STABLE")):
                 increment = blocks * steps[sport]
                 allowance = max(allowance, min(allowance + increment, facts["supported"]))
                 long_limit = max(long_limit, min(long_limit + increment, facts["supported_long"]))
@@ -149,7 +234,7 @@ def apply_horizons(context, budget, intent, config, previous_long, blocks):
                 trace = trace.model_copy(update={"cap_minutes": permissions[i].progression.cap_minutes})
             if is_long and trace.cap_minutes is not None:
                 target = min(target, trace.cap_minutes)
-            decision = reason("HYBRID_VOLUME_V2", "multi_volume.apply_horizons",
+            decision = reason("HYBRID_VOLUME_V3" if v3 else "HYBRID_VOLUME_V2", "multi_volume.apply_horizons",
                 **facts, as_of=config.as_of.isoformat(), block=blocks + 1, phase=intent.phase,
                 reliable=reliable, reference=old, minutes=target, allowance=allowance,
                 long_limit=long_limit, previous=previous_long.get(sport) if is_long else None,

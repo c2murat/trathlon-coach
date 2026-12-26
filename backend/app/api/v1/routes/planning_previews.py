@@ -26,7 +26,7 @@ from app.db.session import get_db_session
 from app.db.models import PlannedTrainingSession, StructuredWorkout, TrainingPlan, TrainingPlanGoal
 from app.domains.planning.contracts import PlanningRequest
 from app.core.settings import Settings, get_settings
-from app.application.preview_evaluation import observe_preview
+from app.application.preview_evaluation import observe_preview, configured_policy, stored_policy
 from app.application.planning_observation_storage import preview_evidence
 from app.api.v1.schemas.preview_evaluation import PlanningEvaluationResponse
 import logging
@@ -167,15 +167,17 @@ def get_preview_evaluation(preview_id: UUID, week_start: date | None = None, ava
         row=app.get(preview_id=preview_id,athlete_id=current.athlete_id)
     except (PlanningPreviewNotFoundError,PlanningPreviewAthleteMismatchError) as error:
         _raise(error)
+    evidence = preview_evidence(session, row.id)
+    policies = dict(server_policy=configured_policy(settings), stored_policy=stored_policy(row, evidence))
     if not settings.planning_evaluation_enabled:
-        return {"status":"DISABLED","summary":None,"week":None,"message":"Evaluación observacional desactivada."}
+        return {**policies,"status":"DISABLED","summary":None,"week":None,"message":"Evaluación observacional desactivada."}
     if availability_only:
-        return {"status":"AVAILABLE","summary":None,"week":None,"message":"Evaluación informativa disponible."}
+        return {**policies,"status":"AVAILABLE","summary":None,"week":None,"message":"Evaluación informativa disponible."}
     try:
         artifact=app.artifact(row)
         if artifact.athlete_id!=current.athlete_id:
             raise PlanningPreviewAthleteMismatchError()
-        return observe_preview(artifact,week_start,evidence=preview_evidence(session,row.id))
+        return {**policies, **observe_preview(artifact,week_start,evidence=evidence)}
     except PlanningPreviewAthleteMismatchError as error:
         _raise(error)
     except Exception as error:

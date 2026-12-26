@@ -9,7 +9,7 @@ import type {PreviewEvaluation,Value} from "../../types/previewEvaluation";
 const number=(value:Value)=>value===null?"—":new Intl.NumberFormat("es-ES",{maximumFractionDigits:2}).format(Number(value));
 const phases:Record<string,string>={BASE:"Base",BUILD:"Desarrollo",SPECIFIC:"Específica",TAPER:"Taper",COMPETITION:"Competición",RECOVERY:"Recuperación",MAINTENANCE:"Mantenimiento",PREPARATION:"Preparación"};
 const differences:Record<string,string>={budget_vs_assigned:"Asignación menos presupuesto",assigned_vs_estimated:"Estimación menos asignación",budget_vs_estimated:"Estimación menos presupuesto"};
-const methodLabels:Record<string,string>={cycling_power:"Ciclismo: potencia",running_pace:"Carrera: ritmo",swimming_css:"Natación: CSS",strength_rpe:"Fuerza: esfuerzo percibido",strength_duration:"Fuerza: duración",duration_fallback:"Duración sin referencia completa"};
+const methodLabels:Record<string,string>={cycling_power:"Ciclismo: potencia",running_pace:"Carrera: ritmo",swimming_css:"Natación: CSS",strength_rpe:"Fuerza: esfuerzo percibido",duration_only:"Solo duración, sin intensidad completa",strength_duration:"Fuerza: duración",duration_fallback:"Duración sin referencia completa"};
 
 export function PlanningEvaluationPanel({client,previewId,fingerprint,athleteId}:{client:ApiClient;previewId:string;fingerprint:string;athleteId:string}){
  const [result,setResult]=useState<PreviewEvaluation|null>(null),[busy,setBusy]=useState(false),[selected,setSelected]=useState("");
@@ -22,10 +22,13 @@ export function PlanningEvaluationPanel({client,previewId,fingerprint,athleteId}
  const load=async(week?:string)=>{if(!client.planningPreviewEvaluation||requestLock.current)return;requestLock.current=true;const run=++generation.current;setBusy(true);
   try{const value=await client.planningPreviewEvaluation(previewId,week);if(run===generation.current){setResult(value.fingerprint&&value.fingerprint!==fingerprint?failed:value);if(!week&&value.summary)setSelected(value.summary.week_starts[0]??"")}}
   catch{if(run===generation.current)setResult(failed)}finally{if(run===generation.current){requestLock.current=false;setBusy(false)}}};
- if(!result||result.status==="DISABLED")return null;
+ if(!result)return null;
+ const policies:Record<string,string>={LEGACY:"Clásica",HYBRID_VOLUME_V1:"Híbrida V1",HYBRID_VOLUME_V2:"Multiventana V2",HYBRID_VOLUME_V3:"Continuidad V3"};
+ const policy=result.server_policy?<p>Volumen de esta vista previa · <strong>{policies[result.stored_policy??""]??"Sin evidencia conservada"}</strong>. Configuración actual del servidor · {policies[result.server_policy]??"Desconocida"}.</p>:null;
+ if(result.status==="DISABLED")return policy;
  const summary=result.summary,week=result.week;
  const quality:Record<string,string>={LOW:"Baja",MEDIUM:"Media",UNAVAILABLE:"No disponible"};
- return <section className="planning-summary planning-evaluation" aria-label="Evaluación del plan"><h2>Evaluación del plan</h2><p>Resumen informativo de tu planificación. Los datos no disponibles no implican cumplimiento.</p>
+ return <section className="planning-summary planning-evaluation" aria-label="Evaluación del plan"><h2>Evaluación del plan</h2>{policy}<p>Resumen informativo de tu planificación. Los datos no disponibles no implican cumplimiento.</p>
  {busy&&<p role="status">Consultando evaluación…</p>}
  {(result.status==="ERROR"||result.status==="UNAVAILABLE")&&<p role="status">{result.message}</p>}
  {!summary?<button type="button" disabled={busy} onClick={()=>void load()}>Ver evaluación del plan</button>:<>
