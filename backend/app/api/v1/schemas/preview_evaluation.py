@@ -1,6 +1,7 @@
 from decimal import Decimal
 from typing import Literal
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+from app.domains.planning.load_calibration import CalibrationReview
 
 Number = Decimal | int | None
 
@@ -52,6 +53,7 @@ class DurationDecision(BaseModel):
 
 
 class EvaluationWeek(BaseModel):
+    calibration: CalibrationReview | None = Field(default=None, exclude_if=lambda value: value is None)
     duration_decisions: list[DurationDecision] = []
     start: str
     end: str

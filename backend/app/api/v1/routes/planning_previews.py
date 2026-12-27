@@ -179,7 +179,11 @@ def get_preview_evaluation(preview_id: UUID, week_start: date | None = None, ava
         artifact=app.artifact(row)
         if artifact.athlete_id!=current.athlete_id:
             raise PlanningPreviewAthleteMismatchError()
-        return {**policies, **observe_preview(artifact,week_start,evidence=evidence)}
+        history = None
+        if settings.load_calibration_enabled and week_start and artifact.load_reconciliation:
+            from app.application.load_calibration import history_for_preview
+            history = history_for_preview(session, artifact, row.created_at)
+        return {**policies, **observe_preview(artifact,week_start,evidence=evidence,calibration_history=history)}
     except PlanningPreviewAthleteMismatchError as error:
         _raise(error)
     except Exception as error:

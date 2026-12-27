@@ -406,7 +406,27 @@ def _season_notes(artifact, week, intent):
                "El plan previo no demuestra entrenamientos completados ni una mejora de capacidad.")
 
 
-def observe_preview(artifact, week_start: date | None = None, *, evidence=None):
+def unplaced_receipt(evaluation, outcome, built):
+    from app.domains.planning.load_outcome import SuppliedWorkoutLoad, UnassignedLoadEvidence
+    from app.domains.planning.prescribed_load import estimate_prescribed_load
+
+    if built is None:
+        return None
+    drafts = {r.intent_id: r.workout for r in built.records}
+    records = []
+    for row in outcome.sessions:
+        if row.placement == "UNASSIGNED" and row.construction == "BUILT":
+            draft = drafts.get(row.intent_id)
+            if draft and draft.buildable:
+                records.append(SuppliedWorkoutLoad(intent_id=row.intent_id, workout_fingerprint=draft.fingerprint,
+                    workout_snapshot=context_fingerprint(draft), estimate=estimate_prescribed_load(draft.definition)))
+    if records:
+        return UnassignedLoadEvidence(identity=evaluation.identity, evaluation_fingerprint=evaluation.fingerprint,
+            outcome_fingerprint=outcome.fingerprint, build_snapshot=context_fingerprint(built), records=tuple(records))
+    return None
+
+
+def observe_preview(artifact, week_start: date | None = None, *, evidence=None, calibration_history=None):
     shadow, inventories = decode_preview_evidence(artifact,evidence)
     weeks=artifact.session_plan.weeks
     structural={r.intent.week_start:r for r in artifact.structural_planning.weeks} if artifact.structural_planning else {}
@@ -497,6 +517,18 @@ def observe_preview(artifact, week_start: date | None = None, *, evidence=None):
                 "La plantilla completa no cabe en el tiempo disponible.")
     if legacy_load and legacy_load.quality != "MEDIUM":
         result["week"]["load_note"] += " Calidad baja o insuficiente: la tolerancia del 15 % no certifica equivalencia ni sobrecarga fisiológica."
+    if calibration_history is not None and legacy_load:
+        if calibration_history.athlete_id != artifact.athlete_id or calibration_history.cutoff > artifact.plan_start:
+            raise ValueError("CALIBRATION_SCOPE_MISMATCH")
+        from app.domains.planning.load_calibration import review
+        inventory = inventories.get(week_start)
+        receipt = unplaced_receipt(evaluation, outcome, inventory)
+        detail = reconcile_load(evaluation, outcome, artifact=artifact, intent=intent, week=week,
+            built=inventory, unassigned_estimates=receipt) if receipt else loads
+        measures = {(m.subject, m.name): m.value for m in detail.measures}
+        partial = {m.name: m.known_subtotal for m in detail.measures
+                   if m.subject == "week" and m.coverage == "PARTIAL"}
+        result["week"]["calibration"] = review(calibration_history, legacy_load, measures, partial).model_dump(mode="json")
     if legacy_load and legacy_load.within_tolerance is False:
         result["week"]["limitations"].append("El volumen prescrito y el presupuesto histórico no coinciden según la estimación vigente. Las duraciones siguen las políticas de volumen e historial; la asignación de puntos no ajusta automáticamente esos minutos.")
     if intent and any(r.code.startswith("V5_") for r in intent.frequency_reasons) and week_start in structural:

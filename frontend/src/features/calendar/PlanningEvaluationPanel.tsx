@@ -6,12 +6,48 @@ import {dateLabel} from "./competitionLabels";
 import {sessionLabel,sportLabel} from "./planningFormat";
 import "./planningEvaluation.css";
 
-import type {PreviewEvaluation,Value} from "../../types/previewEvaluation";
+import type {CalibrationReview,PreviewEvaluation,Value} from "../../types/previewEvaluation";
 
 const number=(value:Value)=>value===null?"—":new Intl.NumberFormat("es-ES",{maximumFractionDigits:2}).format(Number(value));
 const phases:Record<string,string>={BASE:"Base",BUILD:"Desarrollo",SPECIFIC:"Específica",TAPER:"Taper",COMPETITION:"Competición",RECOVERY:"Recuperación",MAINTENANCE:"Mantenimiento",PREPARATION:"Preparación"};
 const differences:Record<string,string>={budget_vs_assigned:"Asignación menos presupuesto",assigned_vs_estimated:"Estimación menos asignación",budget_vs_estimated:"Estimación menos presupuesto"};
-const methodLabels:Record<string,string>={cycling_power:"Ciclismo: potencia",running_pace:"Carrera: ritmo",swimming_css:"Natación: CSS",strength_rpe:"Fuerza: esfuerzo percibido",duration_only:"Solo duración, sin intensidad completa",strength_duration:"Fuerza: duración",duration_fallback:"Duración sin referencia completa"};
+const methodLabels:Record<string,string>={heart_rate:"Frecuencia cardíaca",cycling_power:"Ciclismo: potencia",running_pace:"Carrera: ritmo",swimming_css:"Natación: CSS",strength_rpe:"Fuerza: esfuerzo percibido",duration_only:"Solo duración, sin intensidad completa",strength_duration:"Fuerza: duración",duration_fallback:"Duración sin referencia completa"};
+
+function Calibration({report}:{report:CalibrationReview}){
+ const labels:Record<string,string>={COMPLETE:"Completa",PARTIAL:"Parcial",UNAVAILABLE:"No disponible",MEDIUM:"Media",LOW:"Baja"};
+ const methods=(values:string[])=>values.map(m=>methodLabels[m]??m).join(", ")||"Sin datos";
+ return <section aria-label="Calibración experimental">
+  <h3>Calibración experimental</h3>
+  <p>Estimaciones en puntos de carga con datos anteriores al {dateLabel(report.cutoff)}. No miden con exactitud el esfuerzo fisiológico ni cambian el plan. El guion indica que falta evidencia.</p>
+  <dl className="evaluation-grid">
+   <div><dt>Workouts construidos</dt><dd>{number(report.constructed)}</dd></div>
+   <div><dt>De ellos, sin asignar</dt><dd>{number(report.built_unassigned)}</dd></div>
+   <div><dt>Prescrita original asignada</dt><dd>{number(report.original)}</dd></div>
+   <div><dt>Entrenamiento calibrado</dt><dd>{number(report.calibrated)}</dd></div>
+  </dl>
+  {report.constructed_partial!==null&&<p>Subtotal parcial construido · {number(report.constructed_partial)}. El total no está disponible.</p>}
+  {report.unassigned_partial!==null&&<p>Subtotal parcial sin asignar · {number(report.unassigned_partial)}.</p>}
+  {report.competitions>0&&<p>Competiciones excluidas del total · {report.competitions}. Carga competitiva desconocida.</p>}
+  <div className="evaluation-table"><table><caption>Carga por disciplina</caption>
+   <thead><tr>{["Disciplina","Presupuesto","Asignada","Original","Calibrada","Cambio","Cobertura","Confianza original"].map(h=><th key={h} scope="col">{h}</th>)}</tr></thead>
+   <tbody>{report.sports.map(s=><tr key={s.sport}><th scope="row">{sportLabel(s.sport)}</th>
+    <td>{number(s.budget)}</td><td>{number(s.assigned)}</td><td>{number(s.original)}</td><td>{number(s.calibrated)}</td>
+    <td>{number(s.difference)}</td><td>{labels[s.coverage]}</td><td>{labels[s.quality]}</td></tr>)}</tbody>
+  </table></div>
+  {report.sports.map(s=><details key={s.sport}>
+   <summary>{sportLabel(s.sport)} · {s.fit.reason}</summary>
+   <p>Método prescrito · {methods(s.methods)}. Método observado · {methods(s.historical_methods)}.</p>
+   <p>Asignación menos presupuesto · {number(s.allocation_gap)}. Original menos asignación · {number(s.prescription_gap)}.</p>
+   <p>Vínculos verificados · {s.verified} de {s.planned}. Comparaciones de trabajo principal · {s.matched_work}. Semanas de ajuste y validación · {s.fit.training} / {s.fit.validation}.</p>
+   {s.duration_effect!==null&&<p>Medianas históricas por sesión · duración {number(s.duration_effect)}, diferencia restante de carga por tiempo {number(s.rate_effect)}.</p>}
+   {s.fit.original_error!==null&&<p>Error absoluto mediano de validación · {number(s.fit.original_error)} antes y {number(s.fit.adjusted_error)} después. Factor individual · {number(s.fit.factor)}.</p>}
+   {s.limitations.map(item=><p key={item}>{item}</p>)}
+  </details>)}
+  <details><summary>Fuentes y exclusiones</summary><p>{report.version} · {report.estimator}</p>
+   {Object.entries(report.exclusions).map(([name,n])=><p key={name}>{name} · {n}</p>)}
+  </details>
+ </section>;
+}
 
 export function PlanningEvaluationPanel({client,previewId,fingerprint,athleteId,artifact}:{artifact?:PlanningPreviewArtifact;client:ApiClient;previewId:string;fingerprint:string;athleteId:string}){
  const [result,setResult]=useState<PreviewEvaluation|null>(null),[busy,setBusy]=useState(false),[selected,setSelected]=useState("");
@@ -43,6 +79,7 @@ export function PlanningEvaluationPanel({client,previewId,fingerprint,athleteId,
  {week&&<article className="evaluation-week" aria-label="Evaluación semanal"><p className="eyebrow">SEMANA SELECCIONADA</p><h3>{dateLabel(week.start)} — {dateLabel(week.end)}</h3>{!phase&&<p>Fase semanal · No disponible</p>}{phase&&<p>Fase: {phases[phase]??phase} · {week.horizon_days===7?"Semana completa":`${week.horizon_days??"—"} días de horizonte`}{week.habitual_sessions!=null?` · Frecuencia habitual: ${week.habitual_sessions}`:""}. Las cantidades previstas reflejan las reglas de fase y horizonte existentes.</p>}<dl className="evaluation-grid"><div><dt>Previstas</dt><dd>{number(week.planned)}</dd></div><div><dt>Construidas esta semana</dt><dd>{number(week.constructed)}</dd></div><div><dt>Asignadas esta semana</dt><dd>{number(week.assigned)}</dd></div><div><dt>No asignadas esta semana</dt><dd>{number(week.unassigned)}</dd></div><div><dt>Duración prescrita</dt><dd>{week.duration_minutes===null?"—":`${number(week.duration_minutes)} min`}</dd></div></dl>
  <div className="evaluation-table"><table><caption>Frecuencia y volumen por disciplina</caption><thead><tr><th scope="col">Disciplina</th><th scope="col">Previstas</th><th scope="col">Asignadas</th><th scope="col">Construidas</th><th scope="col">Volumen comparable</th></tr></thead><tbody>{week.disciplines.map(d=><tr key={d.sport} className={`evaluation-sport evaluation-sport--${d.sport}`}><th scope="row">{sportLabel(d.sport)}</th><td>{number(d.expected)}</td><td>{number(d.assigned)}</td><td>{number(d.constructed)}</td><td>{d.comparable_volume_minutes===null?"—":`${number(d.comparable_volume_minutes)} min`}</td></tr>)}</tbody></table></div>
  <h3>Carga de la semana</h3><dl className="evaluation-grid"><div><dt>Presupuesto</dt><dd>{number(week.load.budget)}</dd></div><div><dt>Asignación</dt><dd>{number(week.load.assigned)}</dd></div><div><dt>Estimación</dt><dd>{number(week.load.estimated)}</dd></div></dl>{week.load.quality&&<p>Calidad de estimación: <strong>{quality[week.load.quality]??week.load.quality}</strong> · {week.load.unit??"puntos de carga"}</p>}<p>{week.load_note}</p>
+ {week.calibration&&<Calibration report={week.calibration}/>}
  {Boolean(week.load.methods?.length)&&<details><summary>Cómo se calcula esta estimación</summary><ul>{week.load.methods?.map(method=><li key={method}>{methodLabels[method]??"Otro método existente"}</li>)}</ul><p>Se combinan métodos propios de cada disciplina. Sus puntos no garantizan equivalencia fisiológica entre deportes; la diferencia respecto al presupuesto es diagnóstica y no ajusta los entrenamientos.</p></details>}
  <ul>{week.differences.map(d=><li key={d.name}>{differences[d.name]??"Diferencia de planificación"}: {d.value===null?"No evaluable":number(d.value)}</li>)}</ul>
  {week.notices.length>0&&<div className="evaluation-observations" aria-label="Observaciones de planificación"><h3>Observaciones</h3>{week.notices.map(n=><p key={`${n.code}:${n.text}`}><strong>{n.category==="backed_constraint"?"Restricción respaldada":n.category==="planning_difference"?"Diferencia de planificación":"Información"}:</strong> {n.text}</p>)}</div>}

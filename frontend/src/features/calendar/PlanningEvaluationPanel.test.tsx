@@ -13,6 +13,25 @@ const clientWith=(...values:PreviewEvaluation[])=>({planningPreviewEvaluation:vi
 function show(client:ApiClient){return render(<PlanningEvaluationPanel client={client} previewId="p" fingerprint="fp" athleteId="a"/>)}
 
 describe("optional preview observation",()=>{
+ it("shows a supported shadow estimate separately from unavailable competition load",async()=>{
+  show(clientWith({...weekly,week:{...weekly.week!,calibration:{
+   version:"LOAD_CALIBRATION_SHADOW_V1",estimator:"test",cutoff:"2099-01-03",competitions:1,
+   original:100,constructed_partial:null,unassigned_partial:null,constructed:120,built_unassigned:20,calibrated:105,exclusions:{},
+   sports:[{sport:"cycling",budget:110,assigned:110,original:100,calibrated:105,difference:5,
+    allocation_gap:0,prescription_gap:-10,methods:["cycling_power"],coverage:"COMPLETE",quality:"MEDIUM",
+    planned:15,verified:15,matched_work:0,historical_methods:["cycling_power"],duration_effect:0,rate_effect:5,
+    limitations:[],fit:{training:8,validation:7,reason:"Validación favorable",factor:1.05,original_error:5,adjusted_error:0}}]
+  }}}));
+  const review=within(await screen.findByRole("region",{name:"Calibración experimental"}));
+  expect(review.getByText(/Carga competitiva desconocida/)).toBeVisible();
+  expect(review.getByRole("table")).toHaveTextContent("105");
+  expect(review.getByText(/Validación favorable/)).toBeVisible();
+ });
+ it("keeps historical evaluation without the experiment",async()=>{
+  show(clientWith(weekly));
+  await screen.findByText("Carga de la semana");
+  expect(screen.queryByText("Calibración experimental")).toBeNull();
+ });
  it("separates recorded and current volume even without evaluation",async()=>{
   show(clientWith({...available,status:"DISABLED",stored_policy:"HYBRID_VOLUME_V1",server_policy:"HYBRID_VOLUME_V3"}));
   expect(await screen.findByText("Híbrida V1")).toBeVisible();
