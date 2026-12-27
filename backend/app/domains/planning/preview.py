@@ -14,6 +14,8 @@ from app.domains.planning.prescribed_load import PlannedLoadReconciliation, reco
 from app.domains.planning.weekly_intent import StructuralPlanningReport
 
 
+from .engine_choice import EngineReceipt
+
 PREVIEW_ARTIFACT_SCHEMA_VERSION = 1
 
 
@@ -54,6 +56,7 @@ class PreviewSessionArtifact(FrozenModel):
 
 
 class TrainingPlanPreviewArtifact(FrozenModel):
+    engine: EngineReceipt | None = None
     structural_planning: StructuralPlanningReport | None = None
     load_reconciliation: PlannedLoadReconciliation | None = None
     schema_version: int = PREVIEW_ARTIFACT_SCHEMA_VERSION
@@ -74,6 +77,10 @@ class TrainingPlanPreviewArtifact(FrozenModel):
     @model_serializer(mode="wrap")
     def serialize_legacy_compatible(self, handler, info):
         data = handler(self)
+        if self.engine is None:
+            data.pop("engine", None)
+        elif "engine" in data:
+            data["engine"] = self.engine.model_dump(mode=info.mode)
         if self.structural_planning is None:
             data.pop("structural_planning", None)
         elif "structural_planning" in data:
@@ -112,7 +119,7 @@ def preview_artifact_payload(artifact: TrainingPlanPreviewArtifact) -> dict:
     return payload
 
 
-def build_preview_artifact(*, athlete_id, timezone_name, context_fingerprint_value, season, budgets, session_plan, goals, workout_drafts, algorithm_version, configuration_version, structural_planning=None):
+def build_preview_artifact(*, athlete_id, timezone_name, context_fingerprint_value, season, budgets, session_plan, goals, workout_drafts, algorithm_version, configuration_version, structural_planning=None, engine=None):
     prescriptions = tuple(item for week in session_plan.weeks for item in week.sessions)
     if len(prescriptions) != len(workout_drafts):
         raise ValueError("one workout draft is required per prescription")
@@ -126,6 +133,8 @@ def build_preview_artifact(*, athlete_id, timezone_name, context_fingerprint_val
         sessions=sessions, algorithm_version=algorithm_version,
         configuration_version=configuration_version,
     )
+    if engine is not None:
+        values["engine"] = engine
     fingerprint = context_fingerprint(values)
     return TrainingPlanPreviewArtifact(**values, fingerprint=fingerprint,
         load_reconciliation=reconcile_plan_load(session_plan, workout_drafts), structural_planning=structural_planning)

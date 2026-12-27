@@ -182,6 +182,8 @@ def _distribute_week(week, context, config, other_sessions=(), status_observer=N
 
     def valid(s, day):
         nonlocal domain_probes
+        if getattr(config, 'fixed_days', {}).get(s.session_type.value, day.weekday()) != day.weekday():
+            return False
         if hasattr(config, "protection"):
             from .recovery import permits
             if not permits(config, day, s.session_type, s.target_duration_minutes, key=s.key_session, events=events):

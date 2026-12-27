@@ -65,6 +65,7 @@ export interface ApiClient {
   deleteCompetitionGoal?(id:string):Promise<void>;
   planningPreferences?():Promise<PlanningPreferencesVersion>;
   savePlanningPreferences?(input:PlanningPreferences):Promise<PlanningPreferencesVersion>;
+  planningOptions?():Promise<{modes:import("../types/planning").PlanningMode[];default_policy:string}>;
   createPlanningPreview?(input:PlanningPreviewRequest):Promise<PlanningPreview>;
   planningPreview?(id:string):Promise<PlanningPreview>;
   planningPreviewEvaluation?(id:string,weekStart?:string,availabilityOnly?:boolean):Promise<import("../types/previewEvaluation").PreviewEvaluation>;
@@ -161,6 +162,7 @@ export class FetchApiClient implements ApiClient {
   deleteCompetitionGoal(id:string){return this.request<void>(`/competition-goals/${encodeURIComponent(id)}`,{method:"DELETE"})}
   planningPreferences(){return this.request<PlanningPreferencesVersion>("/planning/preferences")}
   savePlanningPreferences(input:PlanningPreferences){return this.request<PlanningPreferencesVersion>("/planning/preferences",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(input)})}
+  planningOptions(){return this.request<{modes:import("../types/planning").PlanningMode[];default_policy:string}>("/planning/previews/options")}
   createPlanningPreview(input:PlanningPreviewRequest){return this.request<PlanningPreview>("/planning/previews",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(input)})}
   planningPreview(id:string){return this.request<PlanningPreview>(`/planning/previews/${encodeURIComponent(id)}`)}
   planningPreviewEvaluation(id:string,weekStart?:string,availabilityOnly=false){const query=new URLSearchParams();if(weekStart)query.set("week_start",weekStart);if(availabilityOnly)query.set("availability_only","true");return this.request<import("../types/previewEvaluation").PreviewEvaluation>(`/planning/previews/${encodeURIComponent(id)}/evaluation${query.size?`?${query}`:""}`)}

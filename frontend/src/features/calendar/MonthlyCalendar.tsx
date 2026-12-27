@@ -114,8 +114,9 @@ export function MonthlyCalendar({
       {selectedDate && (
         <section className="monthly-day-detail" aria-labelledby="monthly-day-detail-title">
           <h3 id="monthly-day-detail-title">{dateLabel(selectedDate)}</h3>
-          {training.length === 1 && <p>Entrenamiento individual</p>}
-          {training.length === 2 && <p>Doble {training.some(item => item.variant === "strength") ? "complementaria" : "independiente"} · Sin transición prescrita</p>}
+          {training.length === 1 && !training[0].brick && <p>Entrenamiento individual</p>}
+          {training[0]?.brick && <p>Brick prescrito · {training[0].brick.objective}</p>}
+          {training.length === 2 && !training.some(i=>i.brick) && <p>Doble {training.some(item => item.variant === "strength") ? "complementaria" : "independiente"} · Sin transición prescrita</p>}
           {selected.length ? (
             selected.map((item) => (
               <article className={`monthly-detail-item calendar-item--${item.variant}`} key={item.id}>

@@ -15,7 +15,15 @@ export interface AvailabilitySlot {weekday:number;available_minutes:number;max_s
 export type PlanningDiscipline="running"|"cycling"|"swimming"|"strength";
 export interface PlanningPreferences {discipline_sessions_per_week?:Partial<Record<PlanningDiscipline,number>>|null;target_sessions_per_week?:number|null;availability_slots:AvailabilitySlot[];max_sessions_per_day:number;max_sessions_per_week:number;preferred_rest_days:number[];preferred_long_run_day:number|null;preferred_long_bike_day:number|null;strength_sessions_per_week:number}
 export interface PlanningPreferencesVersion {id:string;athlete_profile_id:string;version_number:number;created_at:string;preferences:PlanningPreferences}
-export interface PlanningPreviewRequest {planning_date:string;start_date:string;horizon_end_date?:string;goal_ids:string[];preferences:PlanningPreferences}
+export type PlanningMode="classic"|"v5"|"optimized";
+export interface EngineChoice {mode:PlanningMode; fixed_run:boolean; fixed_bike:boolean}
+export interface BrickPart {identity:string;order:number;total:number;objective:string}
+export interface EngineReceipt {
+ version:string;choice:EngineChoice;effective:PlanningMode;volume:string;baseline:string;reasons:string[];
+ preferences:PlanningPreferences;comparison:Record<string,import("./previewEvaluation").DistributionReview>;
+ bricks:NonNullable<import("./previewEvaluation").DistributionReview["brick"]>[];
+}
+export interface PlanningPreviewRequest {engine?:EngineChoice;planning_date:string;start_date:string;horizon_end_date?:string;goal_ids:string[];preferences:PlanningPreferences}
 export interface PlanningWarning {code:string;severity:"WARNING"|"ERROR";blocking:boolean;context:Record<string,string|number|boolean|null>}
 export interface PreviewPrescription {date:string;discipline:string;session_type:string;purpose:string;intensity:string;priority:string;key_session:boolean;optional:boolean;target_duration_minutes:number|null;target_load:number|null;phase:string;related_goal_ids:string[]}
 export interface WorkoutTarget {metric:string;mode:string;reference?:string;minimum?:number;maximum?:number;reference_value?:number;reference_unit?:string;resolved_minimum?:number;resolved_maximum?:number;resolved_unit?:string}
@@ -23,15 +31,15 @@ export interface WorkoutNode {kind:"step"|"repeat";phase?:string;duration?:{mode
 export interface StructuredWorkoutDefinition {schema_version:number;sport:string;title?:string;purpose?:string;steps:WorkoutNode[]}
 export interface PreviewWorkout {buildable:boolean;definition:StructuredWorkoutDefinition|null;warnings?:Array<{code:string;context?:Record<string,unknown>}>;decisions?:Array<{code:string;context?:Record<string,unknown>}>}
 export interface PreviewWeek {week_start:string;week_end:string;sessions:PreviewPrescription[];rest_dates:string[];unavailable_dates:string[];budget_target_load:number|null;planned_load:number|null;warnings:PlanningWarning[]}
-export interface PlanningPreviewArtifact {structural_planning?:StructuralPlanningReport|null;load_reconciliation?:PlannedLoadReconciliation|null;plan_start:string;plan_end:string;fingerprint:string;context_fingerprint:string;timezone_name:string;goals:Array<{competition_goal_id:string;event_date:string;priority:string;role?:string|null;category:string;event_format:string;city?:string|null;region?:string|null;country?:string|null}>;sessions:Array<{prescription:PreviewPrescription;workout:PreviewWorkout}>;session_plan:{weeks:PreviewWeek[];warnings:PlanningWarning[]};season_structure:Record<string,unknown>;weekly_budget_plan:Record<string,unknown>;algorithm_version:string;configuration_version:string}
+export interface PlanningPreviewArtifact {engine?:EngineReceipt;structural_planning?:StructuralPlanningReport|null;load_reconciliation?:PlannedLoadReconciliation|null;plan_start:string;plan_end:string;fingerprint:string;context_fingerprint:string;timezone_name:string;goals:Array<{competition_goal_id:string;event_date:string;priority:string;role?:string|null;category:string;event_format:string;city?:string|null;region?:string|null;country?:string|null}>;sessions:Array<{prescription:PreviewPrescription;workout:PreviewWorkout}>;session_plan:{weeks:PreviewWeek[];warnings:PlanningWarning[]};season_structure:Record<string,unknown>;weekly_budget_plan:Record<string,unknown>;algorithm_version:string;configuration_version:string}
 export interface PlanningPreview {id:string;status:"pending"|"accepted"|string;created_at:string;accepted_at:string|null;accepted_training_plan_id:string|null;artifact:PlanningPreviewArtifact}
-export interface TrainingPlanSession {id:string;scheduled_date:string;sport:string;title:string;description:string|null;planned_duration_seconds:number;workout:StructuredWorkoutDefinition|null}
+export interface TrainingPlanSession {brick?:BrickPart;id:string;scheduled_date:string;sport:string;title:string;description:string|null;planned_duration_seconds:number;workout:StructuredWorkoutDefinition|null}
 export type ActivityLinkSourceType = "completed_activity" | "manual_strength";
 export interface LinkedActivitySummary {id:string;name:string;sport:string;started_at:string;timezone:string;duration_seconds:number;distance_meters:number|null;source_type?:ActivityLinkSourceType}
 export interface PlannedSessionActivityLink {id:string;planned_training_session_id:string;completed_activity_id:string|null;manual_strength_session_id?:string|null;match_source:"automatic"|"manual";match_confidence:"high"|"medium"|"low";created_at:string;activity:LinkedActivitySummary}
 export interface ActivityLinkCandidate extends LinkedActivitySummary {local_date:string;confidence:"high"|"medium"|"low";evidence:string[];source_type?:ActivityLinkSourceType}
 export interface AutoMatchResult {classification:"clear_match"|"ambiguous"|"no_match";reason:string;candidates:ActivityLinkCandidate[];link:PlannedSessionActivityLink|null}
-export interface TrainingPlan {id:string;athlete_profile_id:string;title:string;start_date:string;end_date:string;status:string;origin:string;algorithm_version:string;goals:Array<{competition_goal_id:string;relationship:string}>;sessions:TrainingPlanSession[]}
+export interface TrainingPlan {engine?:Omit<EngineReceipt,'preferences'|'comparison'>;preview_fingerprint?:string;id:string;athlete_profile_id:string;title:string;start_date:string;end_date:string;status:string;origin:string;algorithm_version:string;goals:Array<{competition_goal_id:string;relationship:string}>;sessions:TrainingPlanSession[]}
 export interface AcceptedTrainingPlan {training_plan_id:string;preview_id:string;status:string}
 export interface PlanConflict {
  plan_id:string;title:string;status:string;start_date:string;end_date:string;overlap_start:string;overlap_end:string;

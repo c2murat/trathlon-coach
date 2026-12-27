@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     planning_evaluation_enabled: bool = False
     load_calibration_enabled: bool = False
     distribution_review_enabled: bool = False
+    planning_selection_enabled: bool = False
+    planning_v5_enabled: bool = False
+    planning_optimization_enabled: bool = False
     hybrid_volume_enabled: bool = False
     hybrid_volume_policy: Literal["recent", "multi", "continuity", "progressive", "recovery"] = "recent"
     frontend_origins: str | None = Field(default=None, validation_alias="FRONTEND_ORIGINS")

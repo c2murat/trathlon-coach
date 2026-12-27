@@ -12,6 +12,7 @@ import type {
 import { formatDate } from "../../utils/format";
 import { dateLabel } from "./competitionLabels";
 import { durationLabel, errorMessage, sportLabel } from "./planningFormat";
+import {BrickLabel,modeLabels} from "./EngineSelection";
 import { WorkoutDetail } from "./PlanningFlowPages";
 
 const statusLabels: Record<string, string> = {
@@ -384,7 +385,7 @@ export function TrainingPlanPage({
     }
     return [...map].map(
       ([week, sessions]) =>
-        [week, [...sessions].sort((left, right) => left.scheduled_date.localeCompare(right.scheduled_date))] as const,
+        [week, [...sessions].sort((left, right) => left.scheduled_date.localeCompare(right.scheduled_date)||(left.brick?.order??0)-(right.brick?.order??0))] as const,
     );
   }, [plan]);
 
@@ -444,6 +445,7 @@ export function TrainingPlanPage({
       <header>
         <p className="eyebrow">PLAN CREADO</p>
         <h1>{plan.title}</h1>
+          {plan.engine&&<p>{modeLabels[plan.engine.effective]} · {plan.engine.volume} · {plan.engine.version}</p>}
         <p>
           {dateLabel(plan.start_date)} — {dateLabel(plan.end_date)} · Estado: {statusLabels[plan.status] ?? plan.status}
         </p>
@@ -490,10 +492,11 @@ export function TrainingPlanPage({
               <time dateTime={session.scheduled_date}>{dateLabel(session.scheduled_date)}</time>
               <div>
                 <h3>{session.title}</h3>
+                {session.brick&&<BrickLabel part={session.brick}/>}
                 <p>
                   {sportLabel(session.sport)} · {durationLabel(session.planned_duration_seconds)}
                 </p>
-                {session.description && <p>{session.description}</p>}
+                {session.description && <p>{session.description.split("; brick=")[0]}</p>}
                 <WorkoutDetail workout={session.workout} />
                 <ScheduleChange
                   client={client}

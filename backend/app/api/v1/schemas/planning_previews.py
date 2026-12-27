@@ -4,10 +4,12 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 
 from app.domains.planning.contracts import PlanningPreferences
+from app.domains.planning.engine_choice import EngineChoice
 from app.domains.planning.preview import TrainingPlanPreviewArtifact
 
 
 class PlanningPreviewCreate(BaseModel):
+    engine: EngineChoice | None = None
     planning_date: date
     start_date: date
     horizon_end_date: date | None = None

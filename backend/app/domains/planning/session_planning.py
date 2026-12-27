@@ -883,6 +883,8 @@ def _place(context, budget, needs, occupied, config, previous_long_dates, *, out
         preferred = context.preferences.preferred_long_run_day if need.session_type is SessionType.RUN_LONG else context.preferences.preferred_long_bike_day if need.session_type is SessionType.BIKE_LONG else None
         for use_compatible_double in ((False, True) if explicit_doubles(context) else (False,)):
             for day, slot in _slots(context, budget):
+                if getattr(config, 'fixed_days', {}).get(need.session_type.value, day.weekday()) != day.weekday():
+                    continue
                 if hasattr(config, "protection"):
                     from .recovery import permits
                     if not permits(config, day, need.session_type, need.duration, key=need.key, events=competition_dates):

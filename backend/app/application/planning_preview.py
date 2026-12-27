@@ -103,7 +103,7 @@ class PlanningPreviewApplication:
         self.strength_temporal_policy_report: StrengthTemporalPolicyReport | None = None
         self.calendar_search_report: CalendarSearchReport | None = None
 
-    def generate(self, *, request: PlanningRequest, user_id: UUID) -> TrainingPlanPreview:
+    def generate(self, *, request: PlanningRequest, user_id: UUID, choice=None, settings=None) -> TrainingPlanPreview:
         self.shadow_report = None
         self.volume_shadow_report = None
         self.strength_shadow_report = None
@@ -112,7 +112,13 @@ class PlanningPreviewApplication:
         self.calendar_search_report = None
         config = SessionPlanningConfig(version=SESSION_PLANNING_VERSION, algorithm_version=SESSION_PLANNING_VERSION)
         history = []
-        settings = get_settings()
+        settings = settings or get_settings()
+        if choice:
+            from app.application.controlled_planning import modes
+            if choice.mode not in modes(settings):
+                raise ValueError("ENGINE_NOT_AUTHORIZED")
+            settings = settings.model_copy(update={"hybrid_volume_enabled":choice.mode!="classic",
+                                                    "hybrid_volume_policy":"recovery"})
         hybrid = settings.hybrid_volume_enabled
         options = {"history_observer": history.extend} if hybrid else {}
         if hybrid and settings.hybrid_volume_policy in {"multi", "continuity", "progressive", "recovery"}:
@@ -146,6 +152,12 @@ class PlanningPreviewApplication:
                     ).order_by(CompetitionGoal.event_date, CompetitionGoal.id))
                     config = config.model_copy(update={"protection": tuple(
                         day for goal in past for day in window(context, goal, rules.recovery_days(goal.priority), config, history))})
+        if choice:
+            from app.domains.planning.engine_choice import FixedClassic, FixedV5
+            locks = choice.locks(context.preferences)
+            if locks:
+                cls = FixedV5 if hybrid else FixedClassic
+                config = cls(**dict(config), fixed_days=locks)
         proposals = ExecutionAdaptationProposalAssembler(self.session).assemble(
             athlete_profile_id=request.athlete_id,
             as_of_date=request.planning_date,
@@ -174,6 +186,7 @@ class PlanningPreviewApplication:
                 current_structure = content.annotate(current_structure)
             else:
                 current_drafts = tuple(build_structured_workout(current_context, item, workout_config) for item in current_prescriptions)
+            self._content = content
             self._intent_drafts = content.drafts if current_structure is not None else None
             return current_season, current_budgets, current_plan, current_prescriptions, current_drafts, current_shadow, current_structure, volume, tuple(calendar_diagnostics)
 
@@ -200,6 +213,14 @@ class PlanningPreviewApplication:
             algorithm_version=PREVIEW_ARTIFACT_VERSION, configuration_version=PREVIEW_ARTIFACT_VERSION,
             structural_planning=structure,
         )
+        if choice:
+            from app.application.controlled_planning import select_engine
+            if structure and any(u.session.role in locks for w in structure.weeks for u in w.unplaced):
+                raise ValueError("FIXED_LONG_UNPLACED")
+            artifact, shadow = select_engine(artifact,context,config,shadow,self._content,choice)
+            session_plan = artifact.session_plan
+            drafts = tuple(pair.workout for pair in artifact.sessions)
+            self.shadow_report = shadow
         if structure is not None:
             self.volume_shadow_report = volume.finish(session_plan, shadow, drafts, artifact.load_reconciliation)
         self.strength_shadow_report = build_strength_shadow(context, artifact,
@@ -233,7 +254,7 @@ class PlanningPreviewApplication:
                     payload = capture_preview_evidence(artifact, shadow, self._intent_drafts,
                         policy=configured_policy(settings) if isinstance(config, HybridVolumeConfig) else "LEGACY",
                         automatic=context.preferences.target_sessions_per_week is None)
-                    if settings.distribution_review_enabled and payload["policy"] == "HYBRID_VOLUME_V5":
+                    if settings.distribution_review_enabled and payload["policy"] == "HYBRID_VOLUME_V5" and not choice:
                         try:
                             from app.application.preview_evaluation import capture_distribution
                             payload = capture_distribution(artifact, context, config, shadow, payload)
@@ -256,7 +277,12 @@ class PlanningPreviewApplication:
         return row
 
     def artifact(self, row: TrainingPlanPreview) -> TrainingPlanPreviewArtifact:
-        artifact = TrainingPlanPreviewArtifact.model_validate(row.artifact)
+        try:
+            artifact = TrainingPlanPreviewArtifact.model_validate(row.artifact)
+        except ValueError as error:
+            if isinstance(row.artifact, dict) and "engine" in row.artifact:
+                raise PlanningPreviewFingerprintMismatchError() from error
+            raise
         if artifact.fingerprint != row.artifact_fingerprint:
             raise PlanningPreviewFingerprintMismatchError()
         reconstructed = build_preview_artifact(
@@ -267,8 +293,21 @@ class PlanningPreviewApplication:
             workout_drafts=tuple(item.workout for item in artifact.sessions),
             algorithm_version=artifact.algorithm_version,
             configuration_version=artifact.configuration_version,
-            structural_planning=artifact.structural_planning,
+            structural_planning=artifact.structural_planning, engine=artifact.engine,
         )
+        if artifact.engine:
+            from app.domains.planning.engine_choice import verify_receipt
+            try:
+                if artifact.engine.effective == "optimized":
+                    from app.application.controlled_planning import eligibility
+                    if eligibility(artifact.engine.comparison):
+                        raise PlanningPreviewFingerprintMismatchError()
+                verify_receipt(artifact)
+            except (ValueError, KeyError, TypeError) as error:
+                raise PlanningPreviewFingerprintMismatchError() from error
+            if (artifact.athlete_id,artifact.algorithm_version,artifact.configuration_version) != (
+                    row.athlete_profile_id,row.algorithm_version,row.configuration_version):
+                raise PlanningPreviewFingerprintMismatchError()
         if artifact.fingerprint != reconstructed.fingerprint:
             raise PlanningPreviewFingerprintMismatchError()
         # Recompute diagnostics from the fingerprint-verified prescription; do not
@@ -285,7 +324,7 @@ class PlanningPreviewApplication:
             "conflicts":[lifecycle.conflict_details(p,artifact.plan_start,artifact.plan_end)
                 for p in lifecycle.overlapping(athlete_id,artifact.plan_start,artifact.plan_end)] if row.status == "pending" else []}
 
-    def accept(self, *, preview_id: UUID, athlete_id: UUID, user_id: UUID, role: str, expected_fingerprint: str | None = None, fail_after_sessions: int | None = None, archive_conflicts=None) -> TrainingPlan:
+    def accept(self, *, preview_id: UUID, athlete_id: UUID, user_id: UUID, role: str, expected_fingerprint: str | None = None, fail_after_sessions: int | None = None, archive_conflicts=None, settings=None) -> TrainingPlan:
         try:
             from app.application.training_plan_lifecycle import TrainingPlanLifecycleApplication
             # One lock order for accept, lifecycle and rescheduling: athlete first.
@@ -309,10 +348,27 @@ class PlanningPreviewApplication:
             if row.status != "pending":
                 raise PlanningConflictReviewChangedError()
             artifact = self.artifact(row)
+            if artifact.engine:
+                from app.application.controlled_planning import modes
+                if expected_fingerprint is None:
+                    raise PlanningPreviewFingerprintMismatchError()
+                if artifact.engine.effective not in modes(settings or get_settings()):
+                    raise PlanningConflictReviewChangedError()
             goal_ids = tuple(item.competition_goal_id for item in artifact.goals)
             goals = tuple(self.session.scalars(select(CompetitionGoal).where(CompetitionGoal.id.in_(goal_ids)).order_by(CompetitionGoal.id)).all())
             if len(goals) != len(goal_ids) or any(item.athlete_profile_id != athlete_id or item.status != "active" for item in goals):
                 raise PlanningPreviewGoalInvalidError()
+            if artifact.engine:
+                saved = {g.competition_goal_id:g for g in artifact.goals}
+                if any((g.event_date,g.priority,g.event_category,g.event_format,g.timezone) != (
+                       saved[g.id].event_date,saved[g.id].priority,saved[g.id].category,
+                       saved[g.id].event_format,saved[g.id].timezone_name)
+                       for g in goals):
+                    raise PlanningConflictReviewChangedError()
+                def legs(goal):
+                    return [(s.position,s.sport,s.distance_m) for s in goal.segments]
+                if any(legs(g)!=legs(saved[g.id]) for g in goals):
+                    raise PlanningConflictReviewChangedError()
             # Serialize accept operations for this athlete. PostgreSQL holds this
             # row lock until commit/rollback, so a concurrent accept cannot pass
             # the overlap check using a stale view of the athlete's plans.
@@ -356,6 +412,8 @@ class PlanningPreviewApplication:
                 relationship = season_goals[goal_id].role
                 self.session.add(TrainingPlanGoal(training_plan_id=plan.id, competition_goal_id=current_goals[goal_id].id, relationship=persistence_goal_role(relationship)))
             created = 0
+            references = {(b.day,p.role):f"; brick={b.identity}/{p.order}"
+                          for b in (artifact.engine.bricks if artifact.engine else ()) for p in b.components}
             for item in artifact.sessions:
                 prescription = item.prescription
                 if prescription.session_type is SessionType.COMPETITION:
@@ -364,7 +422,7 @@ class PlanningPreviewApplication:
                     athlete_profile_id=athlete_id, training_plan_id=plan.id,
                     scheduled_date=prescription.date, timezone=artifact.timezone_name,
                     sport=prescription.discipline, title=prescription.session_type.value,
-                    description=f"purpose={prescription.purpose.value}; target_load={prescription.target_load}",
+                    description=f"purpose={prescription.purpose.value}; target_load={prescription.target_load}" + references.get((prescription.date,prescription.session_type.value),""),
                     planned_duration_seconds=prescription.target_duration_minutes * 60 if prescription.target_duration_minutes else None,
                     status="planned", origin="ai", created_by_user_id=None,
                     created_via_role=persisted_role, algorithm_version=item.workout.algorithm_version,

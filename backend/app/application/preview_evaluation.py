@@ -71,11 +71,13 @@ def capture_preview_evidence(artifact, shadow, drafts=None, *, policy=None, auto
     return {**data,"snapshot":context_fingerprint(data)}
 
 
-def capture_distribution(artifact, context, config, shadow, payload):
+def capture_distribution(artifact, context, config, shadow, payload, *, candidates=None):
     """Bind both calendars to the same intent. Never transfer effective workout receipts."""
     from app.domains.planning.distribution_review import review
 
     def evaluate(candidate, validation):
+        if candidates is not None:
+            candidates.append(candidate)
         def read(role, week):
             return assemble_week_evaluation(artifact, candidate.week_start, route="distribution_v1",
                 intent_shadow=shadow, calendar=role, candidate=week, calendar_validation=validation)

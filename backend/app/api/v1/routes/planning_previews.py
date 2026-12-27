@@ -26,6 +26,7 @@ from app.db.session import get_db_session
 from app.db.models import PlannedTrainingSession, StructuredWorkout, TrainingPlan, TrainingPlanGoal
 from app.domains.planning.contracts import PlanningRequest
 from app.core.settings import Settings, get_settings
+from app.application.controlled_planning import modes
 from app.application.preview_evaluation import observe_preview, configured_policy, stored_policy
 from app.application.planning_observation_storage import preview_evidence
 from app.api.v1.schemas.preview_evaluation import PlanningEvaluationResponse
@@ -90,18 +91,40 @@ def _raise_lifecycle(error: Exception):
         }) from None
 
 
+def _source_engine(session, plan):
+    row = plan.source_preview
+    if row is None or row.athlete_profile_id != plan.athlete_profile_id or not row.artifact.get("engine"):
+        return None
+    return PlanningPreviewApplication(session).artifact(row).engine
+
+
+def _brick_fields(engine, item):
+    if engine and engine.bricks:
+        for brick in engine.bricks:
+            for part in brick.components:
+                if ((item.description or "").endswith(f"; brick={brick.identity}/{part.order}")
+                        and item.scheduled_date==brick.day and item.title==part.role and item.sport==part.sport):
+                    return {"brick":dict(identity=brick.identity, order=part.order, total=brick.sessions,
+                                         objective=brick.objective)}
+    return {}
+
+
 def _training_plan_response(session: Session, plan: TrainingPlan):
+    engine = _source_engine(session,plan)
     goals = session.scalars(select(TrainingPlanGoal).where(TrainingPlanGoal.training_plan_id == plan.id).order_by(TrainingPlanGoal.competition_goal_id)).all()
     planned = session.scalars(select(PlannedTrainingSession).where(PlannedTrainingSession.training_plan_id == plan.id).order_by(PlannedTrainingSession.scheduled_date, PlannedTrainingSession.id)).all()
     workout_rows = session.scalars(select(StructuredWorkout).where(StructuredWorkout.planned_training_session_id.in_(tuple(item.id for item in planned)))).all() if planned else ()
     workouts = {item.planned_training_session_id: item for item in workout_rows}
     return {
+        **({"engine":engine.model_dump(mode="json",exclude={"comparison","preferences"}),
+            "preview_fingerprint":plan.source_preview.artifact_fingerprint} if engine else {}),
         "id": plan.id, "athlete_profile_id": plan.athlete_profile_id,
         "title": plan.title, "start_date": plan.start_date, "end_date": plan.end_date,
         "status": plan.status, "origin": plan.origin,
         "algorithm_version": plan.algorithm_version,
         "goals": [{"competition_goal_id": item.competition_goal_id, "relationship": item.relationship} for item in goals],
         "sessions": [{
+            **_brick_fields(engine,item),
             "id": item.id, "scheduled_date": item.scheduled_date, "sport": item.sport,
             "title": item.title, "description": item.description,
             "planned_duration_seconds": item.planned_duration_seconds,
@@ -110,8 +133,15 @@ def _training_plan_response(session: Session, plan: TrainingPlan):
     }
 
 
+@router.get("/options")
+def planning_options(current: CurrentAthleteContext = Depends(generate), settings: Settings = Depends(get_settings)):
+    return {"modes":modes(settings),"default_policy":configured_policy(settings)}
+
+
 @router.post("", response_model=PlanningPreviewResponse, status_code=status.HTTP_201_CREATED)
-def create_preview(payload: PlanningPreviewCreate, current: CurrentAthleteContext = Depends(generate), session: Session = Depends(get_db_session)):
+def create_preview(payload: PlanningPreviewCreate, current: CurrentAthleteContext = Depends(generate), session: Session = Depends(get_db_session), settings: Settings = Depends(get_settings)):
+    if payload.engine and payload.engine.mode not in modes(settings):
+        raise HTTPException(status_code=403,detail={"code":"engine_not_authorized"})
     app = PlanningPreviewApplication(session)
     try:
         request = PlanningRequest(
@@ -121,9 +151,11 @@ def create_preview(payload: PlanningPreviewCreate, current: CurrentAthleteContex
             preferences=payload.preferences, algorithm_version="0.8F.6",
             configuration_version="0.8F.6",
         )
-        return _response(app, app.generate(request=request, user_id=current.user_id))
+        return _response(app, app.generate(request=request, user_id=current.user_id,choice=payload.engine,settings=settings))
     except (ValueError, ValidationError, PlanningPreviewBlockedError) as error:
         session.rollback()
+        if str(error).startswith('FIXED_LONG_'):
+            raise HTTPException(status_code=422,detail={'code':'fixed_long_unavailable'}) from None
         _raise(error)
 
 
@@ -137,12 +169,12 @@ def get_preview(preview_id: UUID, current: CurrentAthleteContext = Depends(read)
 
 
 @router.post("/{preview_id}/accept", response_model=TrainingPlanAcceptedResponse)
-def accept_preview(preview_id: UUID, payload: PlanningPreviewAccept, current: CurrentAthleteContext = Depends(generate), session: Session = Depends(get_db_session)):
+def accept_preview(preview_id: UUID, payload: PlanningPreviewAccept, current: CurrentAthleteContext = Depends(generate), session: Session = Depends(get_db_session), settings: Settings = Depends(get_settings)):
     try:
         plan = PlanningPreviewApplication(session).accept(
             preview_id=preview_id, athlete_id=current.athlete_id,
             user_id=current.user_id, role=current.role,
-            expected_fingerprint=payload.expected_fingerprint,
+            expected_fingerprint=payload.expected_fingerprint,settings=settings,
             archive_conflicts=[c.model_dump() for c in payload.archive_conflicts] if payload.archive_conflicts is not None else None,
         )
         return TrainingPlanAcceptedResponse(training_plan_id=plan.id, preview_id=preview_id, status=plan.status)
@@ -169,7 +201,8 @@ def get_preview_evaluation(preview_id: UUID, week_start: date | None = None, ava
         _raise(error)
     try:
         evidence = preview_evidence(session, row.id)
-        recorded = stored_policy(row, evidence)
+        recorded = (app.artifact(row).engine.volume if row.artifact.get("engine")
+                    else stored_policy(row, evidence))
         policies = dict(server_policy=configured_policy(settings), stored_policy=recorded,
                         automatic_frequency=evidence.get("automatic_frequency") if evidence and recorded == "LEGACY" else None)
         if not settings.planning_evaluation_enabled:
@@ -184,7 +217,7 @@ def get_preview_evaluation(preview_id: UUID, week_start: date | None = None, ava
             from app.application.load_calibration import history_for_preview
             history = history_for_preview(session, artifact, row.created_at)
         result = observe_preview(artifact,week_start,evidence=evidence,calibration_history=history)
-        if settings.distribution_review_enabled and result.get("week") and recorded == "HYBRID_VOLUME_V5":
+        if settings.distribution_review_enabled and not artifact.engine and result.get("week") and recorded == "HYBRID_VOLUME_V5":
             report = (evidence or {}).get("distribution", {}).get(str(week_start))
             if report:
                 result["week"]["distribution"] = report
@@ -216,7 +249,12 @@ def list_planned_training_sessions(start_date: date, end_date: date, current: Cu
     ).all()
     workout_rows = session.scalars(select(StructuredWorkout).where(StructuredWorkout.planned_training_session_id.in_(tuple(item.id for item in rows)))).all() if rows else ()
     workouts = {item.planned_training_session_id: item for item in workout_rows}
+    plan_ids = {i.training_plan_id for i in rows if "; brick=" in (i.description or "")}
+    engines = {p.id:_source_engine(session,p) for p in session.scalars(
+        select(TrainingPlan).where(TrainingPlan.id.in_(plan_ids),TrainingPlan.athlete_profile_id==current.athlete_id)
+    )} if plan_ids else {}
     return [{
+        **_brick_fields(engines.get(item.training_plan_id),item),
         "id": item.id, "scheduled_date": item.scheduled_date, "sport": item.sport,
         "title": item.title, "description": item.description,
         "planned_duration_seconds": item.planned_duration_seconds,

@@ -740,6 +740,7 @@ export function CalendarPage({
           ))}
           {planned
             .filter((x) => !selectedDate || x.scheduled_date === selectedDate)
+            .sort((a,b)=>a.scheduled_date.localeCompare(b.scheduled_date)||(a.brick?.order??0)-(b.brick?.order??0))
             .map((session) => (
               <article
                 className={`goal-card calendar-item--planned calendar-item--${session.sport}`}
@@ -751,6 +752,7 @@ export function CalendarPage({
                 <div>
                   <span className="session-badge">● PLANIFICADA</span>
                   <h2>{session.title}</h2>
+                  {session.brick&&<p>Brick · {session.brick.order} de {session.brick.total} · {session.brick.objective}</p>}
                   <p>
                     {sportLabel(session.sport)} ·{" "}
                     {durationLabel(session.planned_duration_seconds)}
