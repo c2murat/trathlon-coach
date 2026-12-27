@@ -183,7 +183,14 @@ def get_preview_evaluation(preview_id: UUID, week_start: date | None = None, ava
         if settings.load_calibration_enabled and week_start and artifact.load_reconciliation:
             from app.application.load_calibration import history_for_preview
             history = history_for_preview(session, artifact, row.created_at)
-        return {**policies, **observe_preview(artifact,week_start,evidence=evidence,calibration_history=history)}
+        result = observe_preview(artifact,week_start,evidence=evidence,calibration_history=history)
+        if settings.distribution_review_enabled and result.get("week") and recorded == "HYBRID_VOLUME_V5":
+            report = (evidence or {}).get("distribution", {}).get(str(week_start))
+            if report:
+                result["week"]["distribution"] = report
+            else:
+                result["week"]["limitations"].append("Sin candidato de distribución registrado en esta vista previa.")
+        return {**policies, **result}
     except PlanningPreviewAthleteMismatchError as error:
         _raise(error)
     except Exception as error:

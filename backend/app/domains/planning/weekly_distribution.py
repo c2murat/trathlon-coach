@@ -221,6 +221,14 @@ def _distribute_week(week, context, config, other_sessions=(), status_observer=N
             pairing=pairing, primary_rest=primary_rest, compatible_doubles=compatible_doubles,
             explicit_preferences=explicit_preferences, preferred=preferred, _coordination=_coordination)
 
+    # Keep the original score and its diagnostic names intact in both routes.
+    rank = getattr(_coordination, "candidate_rank", None)
+
+    def improves(value, incumbent):
+        if incumbent is None or rank is None:
+            return incumbent is None or value < incumbent
+        return rank(value) < rank(incumbent)
+
     original = tuple(s.date for s in movable)
     best = original
     def feasible(dates):
@@ -272,9 +280,20 @@ def _distribute_week(week, context, config, other_sessions=(), status_observer=N
                 seen[dates] = len(_evolution["seeds"]) - 1
                 _evolution["unique"] += 1
                 value = score(dates)
-                if best_score is None or value < best_score:
+                if improves(value, best_score):
                     best, best_score = tuple(dates), value
         retain_seed("original", original)
+        if rank is not None and len(movable) >= 9:
+            # At high density DFS may spend its budget under the first long-day
+            # choice. Try complete date swaps before descending into that branch.
+            for i, session in enumerate(movable):
+                if session.session_type.value not in LONG_TYPES:
+                    continue
+                for j in range(len(original)):
+                    if original[i] != original[j]:
+                        draft = list(original)
+                        draft[i], draft[j] = draft[j], draft[i]
+                        retain_seed("long_swap", tuple(draft))
         # Three bounded, single-pass constructions. Failure is not infeasibility.
         for strategy, seed_order in (("restricted_preferred", order),
                                      ("reverse_restricted", list(reversed(order))),
@@ -344,7 +363,7 @@ def _distribute_week(week, context, config, other_sessions=(), status_observer=N
             if observed:
                 complete_assignments += 1
             value = score(assigned)
-            if best_score is None or value < best_score:
+            if improves(value, best_score):
                 best, best_score = tuple(assigned), value
             return
         if _evolution is not None:

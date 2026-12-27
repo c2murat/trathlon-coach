@@ -1,3 +1,4 @@
+import {DistributionCalendar} from "./DistributionCalendar";
 import {weeklyPhase} from "./WeeklyPhase";
 import type {PlanningPreviewArtifact} from "../../types/planning";
 import {useEffect,useRef,useState} from "react";
@@ -49,7 +50,7 @@ function Calibration({report}:{report:CalibrationReview}){
  </section>;
 }
 
-export function PlanningEvaluationPanel({client,previewId,fingerprint,athleteId,artifact}:{artifact?:PlanningPreviewArtifact;client:ApiClient;previewId:string;fingerprint:string;athleteId:string}){
+export function PlanningEvaluationPanel({client,previewId,fingerprint,athleteId,artifact,renderWorkout}:{renderWorkout?:(day:string,role:string)=>React.ReactNode;artifact?:PlanningPreviewArtifact;client:ApiClient;previewId:string;fingerprint:string;athleteId:string}){
  const [result,setResult]=useState<PreviewEvaluation|null>(null),[busy,setBusy]=useState(false),[selected,setSelected]=useState("");
  const generation=useRef(0),requestLock=useRef(false);
  const failed:PreviewEvaluation={status:"ERROR",summary:null,week:null,message:"No se ha podido obtener la evaluación. Puedes seguir revisando el calendario."};
@@ -78,6 +79,7 @@ export function PlanningEvaluationPanel({client,previewId,fingerprint,athleteId,
  </>}
  {week&&<article className="evaluation-week" aria-label="Evaluación semanal"><p className="eyebrow">SEMANA SELECCIONADA</p><h3>{dateLabel(week.start)} — {dateLabel(week.end)}</h3>{!phase&&<p>Fase semanal · No disponible</p>}{phase&&<p>Fase: {phases[phase]??phase} · {week.horizon_days===7?"Semana completa":`${week.horizon_days??"—"} días de horizonte`}{week.habitual_sessions!=null?` · Frecuencia habitual: ${week.habitual_sessions}`:""}. Las cantidades previstas reflejan las reglas de fase y horizonte existentes.</p>}<dl className="evaluation-grid"><div><dt>Previstas</dt><dd>{number(week.planned)}</dd></div><div><dt>Construidas esta semana</dt><dd>{number(week.constructed)}</dd></div><div><dt>Asignadas esta semana</dt><dd>{number(week.assigned)}</dd></div><div><dt>No asignadas esta semana</dt><dd>{number(week.unassigned)}</dd></div><div><dt>Duración prescrita</dt><dd>{week.duration_minutes===null?"—":`${number(week.duration_minutes)} min`}</dd></div></dl>
  <div className="evaluation-table"><table><caption>Frecuencia y volumen por disciplina</caption><thead><tr><th scope="col">Disciplina</th><th scope="col">Previstas</th><th scope="col">Asignadas</th><th scope="col">Construidas</th><th scope="col">Volumen comparable</th></tr></thead><tbody>{week.disciplines.map(d=><tr key={d.sport} className={`evaluation-sport evaluation-sport--${d.sport}`}><th scope="row">{sportLabel(d.sport)}</th><td>{number(d.expected)}</td><td>{number(d.assigned)}</td><td>{number(d.constructed)}</td><td>{d.comparable_volume_minutes===null?"—":`${number(d.comparable_volume_minutes)} min`}</td></tr>)}</tbody></table></div>
+ {week.distribution&&<DistributionCalendar report={week.distribution} renderWorkout={renderWorkout}/>}
  <h3>Carga de la semana</h3><dl className="evaluation-grid"><div><dt>Presupuesto</dt><dd>{number(week.load.budget)}</dd></div><div><dt>Asignación</dt><dd>{number(week.load.assigned)}</dd></div><div><dt>Estimación</dt><dd>{number(week.load.estimated)}</dd></div></dl>{week.load.quality&&<p>Calidad de estimación: <strong>{quality[week.load.quality]??week.load.quality}</strong> · {week.load.unit??"puntos de carga"}</p>}<p>{week.load_note}</p>
  {week.calibration&&<Calibration report={week.calibration}/>}
  {Boolean(week.load.methods?.length)&&<details><summary>Cómo se calcula esta estimación</summary><ul>{week.load.methods?.map(method=><li key={method}>{methodLabels[method]??"Otro método existente"}</li>)}</ul><p>Se combinan métodos propios de cada disciplina. Sus puntos no garantizan equivalencia fisiológica entre deportes; la diferencia respecto al presupuesto es diagnóstica y no ajusta los entrenamientos.</p></details>}

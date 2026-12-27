@@ -53,6 +53,7 @@ class DurationDecision(BaseModel):
 
 
 class EvaluationWeek(BaseModel):
+    distribution: dict | None = Field(default=None, exclude_if=lambda value: value is None)
     calibration: CalibrationReview | None = Field(default=None, exclude_if=lambda value: value is None)
     duration_decisions: list[DurationDecision] = []
     start: str

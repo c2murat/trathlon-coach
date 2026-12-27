@@ -71,6 +71,30 @@ def capture_preview_evidence(artifact, shadow, drafts=None, *, policy=None, auto
     return {**data,"snapshot":context_fingerprint(data)}
 
 
+def capture_distribution(artifact, context, config, shadow, payload):
+    """Bind both calendars to the same intent. Never transfer effective workout receipts."""
+    from app.domains.planning.distribution_review import review
+
+    def evaluate(candidate, validation):
+        def read(role, week):
+            return assemble_week_evaluation(artifact, candidate.week_start, route="distribution_v1",
+                intent_shadow=shadow, calendar=role, candidate=week, calendar_validation=validation)
+
+        baseline = read("EXPERIMENTAL_REFERENCE", None)
+        proposed = read("EXPERIMENTAL_CANDIDATE", candidate)
+        def quantities(report):
+            return {q.name:(q.state,q.value) for q in report.quantities if q.name in {
+                "intended_frequency","assigned_frequency","assigned_duration","assigned_load"}}
+        if quantities(baseline) != quantities(proposed):
+            raise ValueError("DISTRIBUTION_EVALUATION_MISMATCH")
+        return {"reference":baseline.fingerprint, "candidate":proposed.fingerprint,
+                "missing":list(proposed.missing), "activation_authorized":False}
+
+    data = {k:v for k,v in payload.items() if k != "snapshot"}
+    data["distribution"] = review(artifact, context, config, evaluate=evaluate)
+    return {**data, "snapshot":context_fingerprint(data)}
+
+
 def decode_preview_evidence(artifact, payload):
     if payload is None:
         return None, {}

@@ -233,6 +233,12 @@ class PlanningPreviewApplication:
                     payload = capture_preview_evidence(artifact, shadow, self._intent_drafts,
                         policy=configured_policy(settings) if isinstance(config, HybridVolumeConfig) else "LEGACY",
                         automatic=context.preferences.target_sessions_per_week is None)
+                    if settings.distribution_review_enabled and payload["policy"] == "HYBRID_VOLUME_V5":
+                        try:
+                            from app.application.preview_evaluation import capture_distribution
+                            payload = capture_distribution(artifact, context, config, shadow, payload)
+                        except Exception as error:
+                            logger.warning("distribution_review_unavailable type=%s", type(error).__name__)
                     self.session.add(PlanningPreviewEvidence(preview_id=row.id,payload=payload))
                     self.session.flush()
             except Exception as error:

@@ -221,7 +221,7 @@ class _SearchScope:
         return tuple(values.values())
 
 
-def coordinate_week(week, context, config, *, boundaries=()):
+def coordinate_week(week, context, config, *, boundaries=(), candidate_rank=None):
     """Return a private candidate and evidence; caller must never publish it."""
     from app.domains.planning.weekly_distribution import _distribute_week
     goals={g.competition_goal_id for g in context.goals}
@@ -256,6 +256,7 @@ def coordinate_week(week, context, config, *, boundaries=()):
     # A fixed/neighbor conflict can be repaired later by its flexible neighbor.
     searches=[];metrics={"seeds":[],"unique":0,"probes":0,"prunes":Counter()};candidate=week
     search_scope=_SearchScope(week,context,config,scope)
+    search_scope.candidate_rank = candidate_rank
     if info.outside_week_indices or "WEEKLY_SESSION_LIMIT" in before:
         status="INPUT_CONFLICT"
     elif fixed_blockers:
@@ -306,9 +307,8 @@ def generated_boundaries(week, weeks, context):
     return tuple(result)
 
 
-def observe_generated_horizon(weeks, context, config):
-    observer=_observer.get()
-    if observer is None:return
+def coordinate_horizon(weeks, context, config, *, rank_factory=None):
+    """One bounded sweep. Return the retained dates separately from raw proposals."""
     dates=[w.week_start+timedelta(days=i) for w in weeks for i in range((w.week_end-w.week_start).days+1)]
     if len(dates)!=len(set(dates)):
         raise ValueError("OVERLAPPING_GENERATED_WEEK_SCOPES")
@@ -316,13 +316,22 @@ def observe_generated_horizon(weeks, context, config):
     initial=tuple(f"{w.week_start}:{code}" for w in weeks for code in checked_conflicts(w,context,config,generated_boundaries(w,weeks,context)))
     # Exactly one forward sweep, at most one bounded kernel invocation per week.
     for i,w in enumerate(working):
-        proposed,report=coordinate_week(w,context,config,boundaries=generated_boundaries(w,working,context))
+        bounds = generated_boundaries(w,working,context)
+        kwargs = {"candidate_rank":rank_factory(i,w,bounds)} if rank_factory else {}
+        proposed,report=coordinate_week(w,context,config,boundaries=bounds,**kwargs)
         reports.append(report);proposals.append(proposed)
         if report.repair_accepted:working[i]=proposed
     conflicts=tuple(f"{w.week_start}:{code}" for w in working for code in checked_conflicts(w,context,config,generated_boundaries(w,working,context)))
     accepted=not conflicts and all(r.status=="VALID_IN_SCOPED_MODEL" for r in reports)
     horizon=HorizonCoordinationReport(athlete_id=context.request.athlete_id,context_fingerprint=context.fingerprint,weeks=tuple(reports),
         input_conflicts=initial,final_conflicts=conflicts,candidate_horizon_accepted=accepted,fallback=None if accepted else "RETAIN_INPUT_HORIZON_NO_CERTIFIED_COMPLETE_REPAIR")
+    return tuple(working),tuple(proposals),horizon
+
+
+def observe_generated_horizon(weeks, context, config):
+    observer=_observer.get()
+    if observer is None:return
+    working,proposals,horizon = coordinate_horizon(weeks,context,config)
     observer(horizon)
     from app.domains.planning.calendar_candidate_validation import observe_candidate_horizon
     observe_candidate_horizon(tuple(weeks),tuple(proposals),tuple(working),context,config,horizon)
